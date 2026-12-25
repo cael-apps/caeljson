@@ -1,0 +1,26 @@
+pub mod config;
+pub mod engine;
+pub mod html;
+pub mod ipc;
+
+use cael_core::AppMeta;
+
+pub const APP_META: AppMeta = AppMeta {
+    display_name: "CaelJson",
+    slug: "caeljson",
+    winget_id: "Cael.CaelJson",
+    repo_owner: "cael-apps",
+    repo_slug: "caeljson",
+    description: "Fast offline JSON & JSONL viewer and inspector",
+    prog_id: "CaelJson.Document",
+    file_type_name: "JSON Document",
+    file_extensions: &[".json", ".jsonl", ".ndjson"],
+    mime_types: &[
+        "application/json",
+        "application/x-ndjson",
+        "application/jsonl",
+    ],
+    desktop_categories: "Utility;Viewer;",
+};
+
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

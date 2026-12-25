@@ -4,15 +4,14 @@
 
 Open `.json`, `.jsonl`, and `.ndjson` files directly from your file manager to inspect deeply nested structures, stream large line-delimited logs, filter keys and paths, and copy formatted values—in a single portable Rust binary with zero Electron or Node.js runtime overhead.
 
-> **Status:** Wave 0 repository bootstrap (icon pipeline, CI hygiene, and synthetic/hostile test fixtures prepared ahead of the Wave 1 application implementation).
-
 ## Highlights
 
 - **Single Portable Binary:** Pure Rust backend (`cael-core`, `cael-shell`, `cael-ui` via `tao` and `wry`) using WebView2 on Windows and WebKitGTK 4.1 on Linux, with vanilla HTML/CSS/JS chrome and zero Node.js runtime.
 - **100% Offline & Zero Telemetry:** Opens and inspects local files completely offline with no analytics, crash reporters, or background network calls.
-- **Large File & Streaming Focus:** Designed for multi-megabyte JSON documents and 100k+ line JSONL/NDJSON streams without locking up the UI.
-- **Accessible & Theme-Aware Chrome:** Built on shared CaelApps WCAG 2.1 AA tokens, 12 built-in themes + custom CSS overrides, keyboard-first Command Palette (`Ctrl+K`), roving-tabindex tabs, and screen-reader announcements.
-- **No-Admin Desktop Integration:** Per-user `HKCU\Software\Classes` registration on Windows and XDG `.desktop` + `xdg-mime` registration on Linux, plus `--register` / `--unregister` CLI flags.
+- **Iterative, Large-File Engine:** Zero-recursion flat-arena JSON indexer (`MAX_SAFE_DEPTH = 512`, `MAX_FILE_BYTES = 256 MiB`) handles multi-megabyte JSON documents and deep nesting safely, while random-access byte-offset indexing streams 100k+ line JSONL/NDJSON files smoothly.
+- **Inspector & Search:** Side inspector displays full untruncated keys, escaped JSONPaths, byte sizes, types, and iteratively pretty-printed values with **Copy Value**, **Copy JSONPath**, and **Copy Pretty JSON** actions, plus cancellable background search over keys, paths, and values.
+- **Accessible & Theme-Aware Chrome:** Built on shared CaelApps WCAG 2.1 AA tokens, 12 built-in themes + custom CSS overrides, keyboard-first Command Palette (`Ctrl+K`), forced-colors & reduced-motion support, opt-in RAM metrics, and screen-reader announcements.
+- **No-Admin Desktop Integration:** Per-user `HKCU\Software\Classes` registration on Windows and XDG `.desktop` + `xdg-mime` registration on Linux, plus `--register` / `--unregister` / `--new-window` CLI flags.
 
 ## Security Model
 
@@ -64,12 +63,15 @@ winget install Cael.CaelJson
 | Shortcut | Action |
 | --- | --- |
 | `Ctrl+O` | Open JSON / JSONL file |
-| `Ctrl+F` | Find keys or values |
-| `Ctrl+K` | Open Command Palette |
-| `Ctrl+Shift+T` | Cycle Theme (`System` / `Light` / `Dark`) |
-| `Ctrl+Shift+P` | Toggle Always on Top |
 | `Ctrl+R` / `F5` | Reload file from disk |
-| `Esc` | Close Command Palette, dialog, or find bar |
+| `Ctrl+F` | Find keys, JSONPaths, or values |
+| `Ctrl+,` | Open Preferences |
+| `Ctrl+K` | Open Command Palette |
+| `Ctrl+Shift+T` | Cycle Theme Mode (`System` / `Light` / `Dark`) |
+| `Ctrl+Shift+P` | Toggle Always on Top |
+| `Up` / `Down` / `PageUp` / `PageDown` / `Home` / `End` | Navigate tree or JSONL rows |
+| `Enter` / `Space` / `Left` / `Right` | Expand or collapse selected JSON node |
+| `Esc` | Close Command Palette, modal, or find bar |
 
 ## Building from Source
 

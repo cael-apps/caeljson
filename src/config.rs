@@ -1,0 +1,149 @@
+use cael_core::themes::sanitize_theme_id;
+use cael_core::util::{has_ntfs_ads_colon, is_unc_or_device_path_str};
+use cael_shell::appearance::ThemeMode;
+use cael_shell::config_store::ClampableConfig;
+use cael_shell::window::WindowGeometry;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub const MIN_FONT_SIZE: u32 = 10;
+pub const MAX_FONT_SIZE: u32 = 24;
+pub const MIN_INDENT_SIZE: u32 = 2;
+pub const MAX_INDENT_SIZE: u32 = 8;
+pub const MAX_RECENT_FILES: usize = 15;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub theme_mode: ThemeMode,
+    pub color_theme: String,
+    pub boost_contrast: bool,
+    pub backdrop_blur: bool,
+    pub match_titlebar_color: bool,
+    pub mica_backdrop: bool,
+    pub always_on_top: bool,
+    pub gpu_acceleration: bool,
+    pub show_memory_metrics: bool,
+    pub font_size: u32,
+    pub indent_size: u32,
+    pub window: WindowGeometry,
+    pub recent_files: Vec<String>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            theme_mode: ThemeMode::System,
+            color_theme: "default".to_string(),
+            boost_contrast: false,
+            backdrop_blur: false,
+            match_titlebar_color: true,
+            mica_backdrop: false,
+            always_on_top: false,
+            gpu_acceleration: false,
+            show_memory_metrics: false,
+            font_size: 13,
+            indent_size: 2,
+            window: WindowGeometry::default(),
+            recent_files: Vec::new(),
+        }
+    }
+}
+
+impl ClampableConfig for AppConfig {
+    fn clamp(&mut self) {
+        self.color_theme = sanitize_theme_id(&self.color_theme);
+        self.font_size = self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        self.indent_size = self.indent_size.clamp(MIN_INDENT_SIZE, MAX_INDENT_SIZE);
+        self.window.clamp();
+        self.recent_files.retain(|p| {
+            !p.trim().is_empty()
+                && !p.contains('\0')
+                && !is_unc_or_device_path_str(p)
+                && !has_ntfs_ads_colon(Path::new(p))
+        });
+        if self.recent_files.len() > MAX_RECENT_FILES {
+            self.recent_files.truncate(MAX_RECENT_FILES);
+        }
+    }
+}
+
+impl AppConfig {
+    pub fn push_recent_file(&mut self, path: &str) {
+        let trimmed = path.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('\0')
+            || is_unc_or_device_path_str(trimmed)
+            || has_ntfs_ads_colon(Path::new(trimmed))
+        {
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        self.recent_files
+            .retain(|p| !p.eq_ignore_ascii_case(trimmed));
+        #[cfg(not(target_os = "windows"))]
+        self.recent_files.retain(|p| p != trimmed);
+        self.recent_files.insert(0, trimmed.to_string());
+        if self.recent_files.len() > MAX_RECENT_FILES {
+            self.recent_files.truncate(MAX_RECENT_FILES);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_app_config_clamp_bounds_and_hostile_values() {
+        let mut cfg = AppConfig {
+            color_theme: "../../evil".to_string(),
+            font_size: 999,
+            indent_size: 0,
+            window: WindowGeometry {
+                width: Some(10),
+                height: Some(99_999),
+                x: Some(-50_000),
+                y: Some(50_000),
+                maximized: false,
+            },
+            recent_files: vec![
+                "".to_string(),
+                r"\\server\share\secret.json".to_string(),
+                "bad\0path.json".to_string(),
+                "stream.json:hidden".to_string(),
+                "ok.json".to_string(),
+            ],
+            ..Default::default()
+        };
+        for i in 0..25 {
+            cfg.recent_files.push(format!("file-{i}.json"));
+        }
+        cfg.clamp();
+
+        assert_eq!(cfg.color_theme, "evil");
+        assert_eq!(cfg.font_size, MAX_FONT_SIZE);
+        assert_eq!(cfg.indent_size, MIN_INDENT_SIZE);
+        assert_eq!(cfg.window.width, Some(480));
+        assert_eq!(cfg.window.height, Some(4320));
+        assert_eq!(cfg.window.x, Some(-16000));
+        assert_eq!(cfg.window.y, Some(16000));
+        assert_eq!(cfg.recent_files.len(), MAX_RECENT_FILES);
+        assert_eq!(cfg.recent_files[0], "ok.json");
+        assert!(!cfg
+            .recent_files
+            .iter()
+            .any(|p| p.contains('\0') || p.starts_with(r"\\") || p.contains(":hidden")));
+    }
+
+    #[test]
+    fn test_push_recent_file_dedups_and_blocks_unc() {
+        let mut cfg = AppConfig::default();
+        cfg.push_recent_file("a.json");
+        cfg.push_recent_file("b.json");
+        cfg.push_recent_file(r"\\evil\share\x.json");
+        cfg.push_recent_file("secret.json:ads");
+        cfg.push_recent_file("a.json");
+        assert_eq!(cfg.recent_files, vec!["a.json", "b.json"]);
+    }
+}
