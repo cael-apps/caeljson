@@ -1,9 +1,16 @@
 # Changelog
 
-All notable changes to CaelJson will be documented in this file.
+All notable changes to CaelJSON will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Changed
+- Standardized chrome to match CaelMark using `cael-kit` `v0.2.0`: `CaelUI.renderStandardToolbar` (`File`, `Edit`, `View`, `Commands`, `About`, quick actions, zoom controls, theme cycle, pushpin icon), `CaelUI.openMenuPopover`, and `CaelUI.renderStandardStatusBar`.
+- Renamed user-facing display name `CaelJson` → `CaelJSON` (`Cael.CaelJSON`, window title `CaelJSON - <filename>`).
+- Added persisted `zoom_percent` (`50..=250`, default `100`) and `show_inspector` settings, `Ctrl+=` / `Ctrl+-` / `Ctrl+0` zoom shortcuts, `close_window`, `copy_file_path`, and `canonical_local_regular_file`-validated `reveal_current_file` IPC actions.
 
 ## [0.1.0] - 2026-12-25
 

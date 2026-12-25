@@ -56,6 +56,9 @@ pub enum IpcRequest {
         item_id: u32,
         mode: CopyMode,
     },
+    CopyFilePath {
+        doc_version: u64,
+    },
     SetThemeMode {
         mode: ThemeMode,
     },
@@ -79,9 +82,10 @@ pub enum IpcRequest {
         id: u64,
         choice: String,
     },
-    RevealInExplorer,
+    RevealCurrentFile,
     OpenConfigFolder,
     ClearRecentFiles,
+    CloseWindow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -92,8 +96,9 @@ pub enum CopyMode {
     PrettyJson,
 }
 
+pub const MAX_IPC_BYTES: usize = 128 * 1024;
+
 pub fn parse_ipc_message(raw: &str) -> Option<IpcRequest> {
-    const MAX_IPC_BYTES: usize = 128 * 1024;
     if raw.len() > MAX_IPC_BYTES {
         return None;
     }
@@ -137,6 +142,19 @@ mod tests {
                 item_id: 7,
                 mode: CopyMode::JsonPath
             }
+        ));
+
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"close_window"}"#),
+            Some(IpcRequest::CloseWindow)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"reveal_current_file"}"#),
+            Some(IpcRequest::RevealCurrentFile)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"copy_file_path","doc_version":2}"#),
+            Some(IpcRequest::CopyFilePath { doc_version: 2 })
         ));
     }
 }

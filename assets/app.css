@@ -1,24 +1,6 @@
-/* CaelJson Viewer & Inspector Styles
+/* CaelJSON Viewer & Inspector Styles
  * Zero hardcoded hex colors: every color uses CSS custom properties from base-tokens.css / themes.
  */
-
-.tb-center {
-  flex: 1 1 auto;
-  justify-content: center;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.tb-doc-title {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  min-inline-size: 0;
-  max-width: 100%;
-}
 
 /* Diagnostic banner */
 .cj-banner {
@@ -199,7 +181,7 @@
   overflow-x: hidden;
   position: relative;
   font-family: var(--code-font);
-  font-size: var(--viewer-font-size, 13px);
+  font-size: calc(var(--viewer-font-size, 13px) * var(--zoom-scale, 1));
   background: var(--bg);
 }
 
@@ -223,8 +205,8 @@
 .cj-row {
   display: flex;
   align-items: center;
-  height: 26px;
-  line-height: 26px;
+  height: var(--cj-row-height, 26px);
+  line-height: var(--cj-row-height, 26px);
   padding-right: 12px;
   padding-left: calc(8px + var(--row-indent, 0) * 16px);
   gap: 6px;
@@ -424,7 +406,7 @@
   border-radius: var(--radius-sm);
   background: var(--bg);
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px * var(--zoom-scale, 1));
   word-break: break-all;
   max-height: 84px;
   overflow-y: auto;
@@ -483,7 +465,7 @@
   border-radius: var(--radius-sm);
   background: var(--code-bg);
   color: var(--text);
-  font-size: 12px;
+  font-size: calc(12px * var(--zoom-scale, 1));
   line-height: 1.45;
   overflow: auto;
   white-space: pre-wrap;

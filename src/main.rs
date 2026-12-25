@@ -6,7 +6,7 @@
 use cael_core::single_instance;
 use cael_core::themes;
 use cael_core::updater;
-use cael_core::util::{escape_js_string, strip_bidi_controls};
+use cael_core::util::{canonical_local_regular_file, escape_js_string, strip_bidi_controls};
 use cael_core::windows_assoc;
 use cael_shell::appearance::{apply_window_appearance, effective_theme_str, ThemeMode};
 use cael_shell::config_store::{load_from, DebouncedConfigWriter};
@@ -21,10 +21,13 @@ use cael_shell::window::{
     build_zero_flash_window, toggle_always_on_top, window_hwnd, ZeroFlashWindowOptions,
 };
 use cael_ui::get_asset;
-use caeljson::config::AppConfig;
+use caeljson::config::{
+    AppConfig, MAX_FONT_SIZE, MAX_INDENT_SIZE, MAX_ZOOM_PERCENT, MIN_FONT_SIZE, MIN_INDENT_SIZE,
+    MIN_ZOOM_PERCENT,
+};
 use caeljson::engine::{DocumentSummary, IndexedDocument, SearchResult};
 use caeljson::html::{app_origin, build_boot_payload, render_shell_html};
-use caeljson::ipc::{parse_ipc_message, CopyMode, IpcRequest};
+use caeljson::ipc::{parse_ipc_message, CopyMode, IpcRequest, MAX_IPC_BYTES};
 use caeljson::{APP_META, APP_VERSION};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -45,7 +48,7 @@ const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 
 const HELP_TEXT: &str = "\
-CaelJson - Fast offline JSON & JSONL viewer and inspector
+CaelJSON - Fast offline JSON & JSONL viewer and inspector
 
 USAGE:
   caeljson [OPTIONS] [FILE]
@@ -185,7 +188,9 @@ struct ThemeUpdatePayload {
     always_on_top: bool,
     gpu_acceleration: bool,
     show_memory_metrics: bool,
+    show_inspector: bool,
     font_size: u32,
+    zoom_percent: u32,
     indent_size: u32,
     is_registered: bool,
 }
@@ -352,7 +357,9 @@ fn push_theme_update(state: &AppState, window: &Window, webview: &WebView) {
         always_on_top: state.cfg.always_on_top,
         gpu_acceleration: state.cfg.gpu_acceleration,
         show_memory_metrics: state.cfg.show_memory_metrics,
+        show_inspector: state.cfg.show_inspector,
         font_size: state.cfg.font_size,
+        zoom_percent: state.cfg.zoom_percent,
         indent_size: state.cfg.indent_size,
         is_registered: windows_assoc::is_registered(&APP_META),
     };
@@ -372,9 +379,9 @@ fn handle_ipc(
     window: &Window,
     webview: &WebView,
     proxy: &EventLoopProxy<UserEvent>,
-) {
+) -> bool {
     let Some(req) = parse_ipc_message(raw) else {
-        return;
+        return false;
     };
 
     match req {
@@ -393,7 +400,7 @@ fn handle_ipc(
         }
         IpcRequest::Reload { doc_version } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             let current_path = state
                 .doc
@@ -409,7 +416,7 @@ fn handle_ipc(
             limit,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             if let Some(doc_arc) = &state.doc {
                 if let Ok(doc) = doc_arc.read() {
@@ -432,7 +439,7 @@ fn handle_ipc(
             limit,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             if let Some(doc_arc) = &state.doc {
                 if let Ok(mut doc) = doc_arc.write() {
@@ -458,7 +465,7 @@ fn handle_ipc(
             limit,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             if let Some(doc_arc) = &state.doc {
                 if let Ok(mut doc) = doc_arc.write() {
@@ -481,7 +488,7 @@ fn handle_ipc(
             limit,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             if let Some(doc_arc) = &state.doc {
                 if let Ok(mut doc) = doc_arc.write() {
@@ -503,7 +510,7 @@ fn handle_ipc(
             item_id,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             if let Some(doc_arc) = &state.doc {
                 if let Ok(doc) = doc_arc.read() {
@@ -520,10 +527,10 @@ fn handle_ipc(
             query,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
-                return;
+                return false;
             };
             state.last_frontend_query_id = state.last_frontend_query_id.max(query_id);
             let expected_gen = state.search_gen.fetch_add(1, Ordering::AcqRel) + 1;
@@ -559,7 +566,7 @@ fn handle_ipc(
             query_id,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             if query_id >= state.last_frontend_query_id {
                 state.last_frontend_query_id = query_id;
@@ -572,7 +579,7 @@ fn handle_ipc(
             limit,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             if let Some(doc_arc) = &state.doc {
                 if let Ok(mut doc) = doc_arc.write() {
@@ -597,13 +604,13 @@ fn handle_ipc(
             mode,
         } => {
             if doc_version != state.doc_version {
-                return;
+                return false;
             }
             let Some(doc_arc) = &state.doc else {
-                return;
+                return false;
             };
             let Ok(doc) = doc_arc.read() else {
-                return;
+                return false;
             };
             let (label, text) = match mode {
                 CopyMode::Value => ("Value", doc.format_node_value(item_id as usize, false)),
@@ -614,6 +621,22 @@ fn handle_ipc(
             };
             if let Some(t) = text {
                 let payload = serde_json::json!({ "label": label, "text": t });
+                emit_json(webview, "onClipboardText", &payload);
+            }
+        }
+        IpcRequest::CopyFilePath { doc_version } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let current_path = state
+                .doc
+                .as_ref()
+                .and_then(|d| d.read().ok().and_then(|g| g.path.clone()));
+            if let Some(p) = current_path {
+                let payload = serde_json::json!({
+                    "label": "File path",
+                    "text": p.to_string_lossy().to_string(),
+                });
                 emit_json(webview, "onClipboardText", &payload);
             }
         }
@@ -668,17 +691,28 @@ fn handle_ipc(
                         state.cfg.show_memory_metrics = b;
                     }
                 }
+                "show_inspector" => {
+                    if let Some(b) = value.as_bool() {
+                        state.cfg.show_inspector = b;
+                    }
+                }
                 "font_size" => {
                     if let Some(n) = value.as_u64() {
-                        state.cfg.font_size = (n as u32).clamp(10, 24);
+                        state.cfg.font_size = (n as u32).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+                    }
+                }
+                "zoom_percent" => {
+                    if let Some(n) = value.as_u64() {
+                        state.cfg.zoom_percent =
+                            (n as u32).clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
                     }
                 }
                 "indent_size" => {
                     if let Some(n) = value.as_u64() {
-                        state.cfg.indent_size = (n as u32).clamp(2, 8);
+                        state.cfg.indent_size = (n as u32).clamp(MIN_INDENT_SIZE, MAX_INDENT_SIZE);
                     }
                 }
-                _ => return,
+                _ => return false,
             }
             save_cfg(state);
             push_theme_update(state, window, webview);
@@ -734,7 +768,7 @@ fn handle_ipc(
                     "Refused unsafe external URL.",
                     None,
                 );
-                return;
+                return false;
             }
             let id = state.pending_dialog.alloc_id();
             state.pending_dialog.set(
@@ -759,14 +793,24 @@ fn handle_ipc(
                 }
             }
         }
-        IpcRequest::RevealInExplorer => {
+        IpcRequest::RevealCurrentFile => {
             let current = state
                 .doc
                 .as_ref()
                 .and_then(|d| d.read().ok().and_then(|g| g.path.clone()));
             if let Some(p) = current {
-                if let Err(e) = windows_assoc::reveal_in_explorer(&p) {
-                    emit_toast(webview, &e);
+                match canonical_local_regular_file(&p) {
+                    Ok(clean) => {
+                        if let Err(e) = windows_assoc::reveal_in_explorer(&clean) {
+                            emit_toast(webview, &e);
+                        }
+                    }
+                    Err(_) => {
+                        emit_toast(
+                            webview,
+                            "Unable to reveal file: path is unavailable or blocked.",
+                        );
+                    }
                 }
             }
         }
@@ -783,7 +827,12 @@ fn handle_ipc(
             emit_json(webview, "onRecentFiles", &state.cfg.recent_files);
             emit_toast(webview, "Cleared recent files.");
         }
+        IpcRequest::CloseWindow => {
+            capture_window_geometry(window, state);
+            return true;
+        }
     }
+    false
 }
 
 fn capture_window_geometry(window: &Window, state: &mut AppState) {
@@ -914,9 +963,14 @@ fn main() {
         .with_navigation_handler(move |uri| uri.starts_with(&nav_prefix))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
         .with_ipc_handler(move |req| {
-            let uri_str = req.uri().to_string();
-            if uri_str.starts_with(&ipc_origin_prefix) || uri_str == ipc_origin_exact {
-                let _ = ipc_proxy.send_event(UserEvent::IpcMessage(req.body().to_string()));
+            let uri_lower = req.uri().to_string().to_ascii_lowercase();
+            let prefix_lower = ipc_origin_prefix.to_ascii_lowercase();
+            let exact_lower = ipc_origin_exact.to_ascii_lowercase();
+            let body = req.body();
+            if (uri_lower.starts_with(&prefix_lower) || uri_lower == exact_lower)
+                && body.len() <= MAX_IPC_BYTES
+            {
+                let _ = ipc_proxy.send_event(UserEvent::IpcMessage(body.to_string()));
             }
         })
         .with_drag_drop_handler(move |event| {
@@ -981,7 +1035,9 @@ fn main() {
                 };
                 match user_event {
                     UserEvent::IpcMessage(raw) => {
-                        handle_ipc(&raw, &mut state, &window, wv, &proxy);
+                        if handle_ipc(&raw, &mut state, &window, wv, &proxy) {
+                            *control_flow = ControlFlow::Exit;
+                        }
                     }
                     UserEvent::ExternalOpen(path_opt) => {
                         window.set_minimized(false);
@@ -1000,12 +1056,17 @@ fn main() {
                             state.cfg.push_recent_file(&summary.file_path);
                             save_cfg(&state);
                         }
-                        let title = if summary.file_name.is_empty() {
+                        let clean_name: String = strip_bidi_controls(&summary.file_name)
+                            .chars()
+                            .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}' | '\u{2029}'))
+                            .collect();
+                        let clean_name = clean_name.trim();
+                        let title = if clean_name.is_empty() {
                             APP_META.display_name.to_string()
                         } else {
-                            format!("{} — {}", summary.file_name, APP_META.display_name)
+                            format!("{} - {clean_name}", APP_META.display_name)
                         };
-                        window.set_title(&strip_bidi_controls(&title));
+                        window.set_title(&title);
                         let payload = LoadedPayload {
                             doc_version,
                             summary,

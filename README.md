@@ -1,4 +1,4 @@
-# CaelJson
+# CaelJSON
 
 **A fast, single-binary offline JSON and JSONL viewer and inspector for Windows and Linux written in Rust.**
 
@@ -15,7 +15,7 @@ Open `.json`, `.jsonl`, and `.ndjson` files directly from your file manager to i
 
 ## Security Model
 
-CaelJson treats every opened `.json`, `.jsonl`, and `.ndjson` file as untrusted input:
+CaelJSON treats every opened `.json`, `.jsonl`, and `.ndjson` file as untrusted input:
 
 1. **Strict CSP with Per-Render Nonce:** Every view uses a fresh 128-bit cryptographic nonce (`default-src 'none'; script-src 'nonce-<nonce>'; connect-src 'none'; frame-src 'none'; object-src 'none'`).
 2. **Script-Breakout & BiDi Neutralization:** JSON strings containing `</script>`, `<` / `>` / `&`, `U+2028` / `U+2029` line separators, or Unicode bidirectional override controls (`U+202E`, `U+2066`–`U+2069`) are safely escaped or neutralized before rendering or display in dialogs.
@@ -50,13 +50,13 @@ CaelJson treats every opened `.json`, `.jsonl`, and `.ndjson` file as untrusted 
 
 ### Winget (Windows, once published)
 ```powershell
-winget install Cael.CaelJson
+winget install Cael.CaelJSON
 ```
 
 ### Data Locations
-- Settings & recent files: `%APPDATA%\Cael\CaelJson\config.toml` (Windows) / `~/.config/cael/caeljson/config.toml` (Linux)
-- Custom themes & CSS overrides: `%APPDATA%\Cael\CaelJson\themes\*.css` and `custom.css` (Windows) / `~/.config/cael/caeljson/themes/*.css` and `custom.css` (Linux)
-- WebView profile cache: `%LOCALAPPDATA%\Cael\CaelJson\WebView2` (Windows) / `~/.local/share/cael/caeljson/WebKit` (Linux)
+- Settings & recent files: `%APPDATA%\Cael\CaelJSON\config.toml` (Windows) / `~/.config/cael/caeljson/config.toml` (Linux)
+- Custom themes & CSS overrides: `%APPDATA%\Cael\CaelJSON\themes\*.css` and `custom.css` (Windows) / `~/.config/cael/caeljson/themes/*.css` and `custom.css` (Linux)
+- WebView profile cache: `%LOCALAPPDATA%\Cael\CaelJSON\WebView2` (Windows) / `~/.local/share/cael/caeljson/WebKit` (Linux)
 
 ## Keyboard Shortcuts
 
@@ -69,6 +69,7 @@ winget install Cael.CaelJson
 | `Ctrl+K` | Open Command Palette |
 | `Ctrl+Shift+T` | Cycle Theme Mode (`System` / `Light` / `Dark`) |
 | `Ctrl+Shift+P` | Toggle Always on Top |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset Zoom |
 | `Up` / `Down` / `PageUp` / `PageDown` / `Home` / `End` | Navigate tree or JSONL rows |
 | `Enter` / `Space` / `Left` / `Right` | Expand or collapse selected JSON node |
 | `Esc` | Close Command Palette, modal, or find bar |
@@ -116,7 +117,7 @@ This creates deterministic, zero-PII test files in `fixtures/generated/`:
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
-- **Zero telemetry:** CaelJson collects no analytics, usage metrics, crash reports, or personal data. All preferences and local recent-file history remain on your device.
+- **Zero telemetry:** CaelJSON collects no analytics, usage metrics, crash reports, or personal data. All preferences and local recent-file history remain on your device.
 - **User-initiated network requests only:** Clicking **Check for Updates…** in the **About** dialog sends a single HTTPS request to the GitHub Releases API (`https://api.github.com/repos/cael-apps/caeljson/releases/latest`) to check the latest release tag.
 
 ## Code Signing Policy

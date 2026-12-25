@@ -6,13 +6,13 @@ pub mod ipc;
 use cael_core::AppMeta;
 
 pub const APP_META: AppMeta = AppMeta {
-    display_name: "CaelJson",
+    display_name: "CaelJSON",
     slug: "caeljson",
-    winget_id: "Cael.CaelJson",
+    winget_id: "Cael.CaelJSON",
     repo_owner: "cael-apps",
     repo_slug: "caeljson",
     description: "Fast offline JSON & JSONL viewer and inspector",
-    prog_id: "CaelJson.Document",
+    prog_id: "CaelJSON.Document",
     file_type_name: "JSON Document",
     file_extensions: &[".json", ".jsonl", ".ndjson"],
     mime_types: &[

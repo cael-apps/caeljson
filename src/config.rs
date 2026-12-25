@@ -8,6 +8,9 @@ use std::path::Path;
 
 pub const MIN_FONT_SIZE: u32 = 10;
 pub const MAX_FONT_SIZE: u32 = 24;
+pub const MIN_ZOOM_PERCENT: u32 = 50;
+pub const MAX_ZOOM_PERCENT: u32 = 250;
+pub const DEFAULT_ZOOM_PERCENT: u32 = 100;
 pub const MIN_INDENT_SIZE: u32 = 2;
 pub const MAX_INDENT_SIZE: u32 = 8;
 pub const MAX_RECENT_FILES: usize = 15;
@@ -24,7 +27,9 @@ pub struct AppConfig {
     pub always_on_top: bool,
     pub gpu_acceleration: bool,
     pub show_memory_metrics: bool,
+    pub show_inspector: bool,
     pub font_size: u32,
+    pub zoom_percent: u32,
     pub indent_size: u32,
     pub window: WindowGeometry,
     pub recent_files: Vec<String>,
@@ -42,7 +47,9 @@ impl Default for AppConfig {
             always_on_top: false,
             gpu_acceleration: false,
             show_memory_metrics: false,
+            show_inspector: true,
             font_size: 13,
+            zoom_percent: DEFAULT_ZOOM_PERCENT,
             indent_size: 2,
             window: WindowGeometry::default(),
             recent_files: Vec::new(),
@@ -54,6 +61,7 @@ impl ClampableConfig for AppConfig {
     fn clamp(&mut self) {
         self.color_theme = sanitize_theme_id(&self.color_theme);
         self.font_size = self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+        self.zoom_percent = self.zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
         self.indent_size = self.indent_size.clamp(MIN_INDENT_SIZE, MAX_INDENT_SIZE);
         self.window.clamp();
         self.recent_files.retain(|p| {
@@ -99,6 +107,7 @@ mod tests {
         let mut cfg = AppConfig {
             color_theme: "../../evil".to_string(),
             font_size: 999,
+            zoom_percent: 999,
             indent_size: 0,
             window: WindowGeometry {
                 width: Some(10),
@@ -123,7 +132,14 @@ mod tests {
 
         assert_eq!(cfg.color_theme, "evil");
         assert_eq!(cfg.font_size, MAX_FONT_SIZE);
+        assert_eq!(cfg.zoom_percent, MAX_ZOOM_PERCENT);
         assert_eq!(cfg.indent_size, MIN_INDENT_SIZE);
+        let mut low = AppConfig {
+            zoom_percent: 10,
+            ..Default::default()
+        };
+        low.clamp();
+        assert_eq!(low.zoom_percent, MIN_ZOOM_PERCENT);
         assert_eq!(cfg.window.width, Some(480));
         assert_eq!(cfg.window.height, Some(4320));
         assert_eq!(cfg.window.x, Some(-16000));

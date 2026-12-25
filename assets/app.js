@@ -1,9 +1,12 @@
 (() => {
   "use strict";
 
-  const ROW_HEIGHT = 26;
+  const BASE_ROW_HEIGHT = 26;
   const OVERSCAN_ROWS = 18;
   const SLICE_LIMIT = 180;
+  const MIN_ZOOM_PERCENT = 50;
+  const MAX_ZOOM_PERCENT = 250;
+  const ZOOM_STEP = 10;
 
   const boot = window.__BOOT__ || {};
   const state = {
@@ -24,8 +27,68 @@
     scrollEndTimer: 0,
     lastSliceReqOffset: -1,
     memoryTimer: 0,
+    lastMetricsText: "",
+    lastMetricsTitle: "",
     inspectVersion: 0,
   };
+
+  function getZoomPercent() {
+    const raw = Number(state.boot.zoom_percent);
+    if (!Number.isFinite(raw)) return 100;
+    return Math.max(MIN_ZOOM_PERCENT, Math.min(MAX_ZOOM_PERCENT, Math.round(raw)));
+  }
+
+  function getRowHeight() {
+    return Math.max(20, Math.round(BASE_ROW_HEIGHT * (getZoomPercent() / 100)));
+  }
+
+  function applyZoomVars() {
+    const pct = getZoomPercent();
+    document.documentElement.style.setProperty("--zoom-scale", String(pct / 100));
+    document.documentElement.style.setProperty("--cj-row-height", `${getRowHeight()}px`);
+  }
+
+  function setZoomPercent(nextPct) {
+    const clamped = Math.max(MIN_ZOOM_PERCENT, Math.min(MAX_ZOOM_PERCENT, Math.round(nextPct)));
+    state.boot.zoom_percent = clamped;
+    applyZoomVars();
+    renderToolbar();
+    if (state.summary) renderViewport();
+    postIpc("set_pref", { key: "zoom_percent", value: clamped });
+  }
+
+  function isInspectorVisible() {
+    return state.boot.show_inspector !== false;
+  }
+
+  function syncInspectorVisibility() {
+    const panel = el("inspector");
+    if (panel) panel.classList.toggle("hidden", !isInspectorVisible());
+  }
+
+  function toggleInspector() {
+    const next = !isInspectorVisible();
+    state.boot.show_inspector = next;
+    syncInspectorVisibility();
+    renderToolbar();
+    postIpc("set_pref", { key: "show_inspector", value: next });
+  }
+
+  function revealLabel() {
+    return state.boot.is_windows ? "Reveal in Explorer" : "Reveal in File Manager";
+  }
+
+  function baseFileName(fp) {
+    const s = String(fp || "");
+    const parts = s.split(/[\\/]/);
+    return parts[parts.length - 1] || s;
+  }
+
+  function syncDocumentTitle() {
+    const appName = state.boot.app_name || "CaelJSON";
+    const fileName = state.summary?.file_name || state.boot.initial_file_name || "";
+    document.title = fileName ? `${appName} - ${fileName}` : appName;
+  }
 
   function postIpc(action, payload = {}) {
     if (window.ipc && typeof window.ipc.postMessage === "function") {
@@ -97,70 +160,380 @@
     if (banner) banner.classList.add("hidden");
   }
 
-  function syncToolbarButtons() {
+  function openToolbarMenu(kind, anchorId, focusFirst = true) {
+    if (!window.CaelUI) return;
     const hasDoc = Boolean(state.summary);
     const isJson = hasDoc && state.summary.mode === "json";
-    const reloadBtn = el("btn-reload");
-    const expandBtn = el("btn-expand-all");
-    const collapseBtn = el("btn-collapse-all");
-    const pinBtn = el("btn-pin");
-    if (reloadBtn) reloadBtn.disabled = !hasDoc;
-    if (expandBtn) expandBtn.disabled = !isJson;
-    if (collapseBtn) collapseBtn.disabled = !isJson;
-    if (pinBtn) {
-      const pinned = Boolean(state.boot.always_on_top);
-      pinBtn.classList.toggle("active", pinned);
-      pinBtn.classList.toggle("cael-active", pinned);
-      pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
-    }
-  }
+    const hasSelection = hasDoc && state.selectedItemId !== null;
+    const recent = Array.isArray(state.boot.recent_files) ? state.boot.recent_files : [];
+    const mode = state.boot.theme_mode || "system";
 
-  function updateStatusBar() {
-    const s = state.summary;
-    const modeEl = el("sb-mode");
-    const countEl = el("sb-count");
-    const sizeEl = el("sb-size");
-    const encEl = el("sb-encoding");
-    const warnEl = el("sb-depth-warn");
-    const titleEl = el("doc-title");
-
-    if (!s) {
-      if (modeEl) modeEl.textContent = "Ready";
-      if (countEl) countEl.textContent = "0 items";
-      if (sizeEl) sizeEl.textContent = "0 B";
-      if (encEl) encEl.textContent = "UTF-8";
-      if (warnEl) warnEl.classList.add("hidden");
-      if (titleEl) {
-        titleEl.textContent = "No file open";
-        titleEl.title = "";
+    if (kind === "file") {
+      const items = [
+        {
+          label: "Open File…",
+          shortcut: "Ctrl+O",
+          shortcutAria: "Control+O",
+          onClick: () => postIpc("open_dialog"),
+        },
+        {
+          label: "Reload",
+          shortcut: "Ctrl+R",
+          shortcutAria: "Control+R",
+          disabled: !hasDoc,
+          onClick: () => {
+            if (state.summary) postIpc("reload", { doc_version: state.docVersion });
+          },
+        },
+        {
+          label: revealLabel(),
+          disabled: !hasDoc,
+          onClick: () => postIpc("reveal_current_file"),
+        },
+        { type: "divider" },
+        { type: "section", label: "Recent Files" },
+      ];
+      if (recent.length === 0) {
+        items.push({ label: "(No recent files)", disabled: true });
+      } else {
+        recent.forEach((fp) => {
+          const full = String(fp);
+          items.push({
+            label: baseFileName(full),
+            title: full,
+            onClick: () => postIpc("open_path", { path: full }),
+          });
+        });
       }
+      items.push(
+        {
+          label: "Clear Recent Files",
+          disabled: recent.length === 0,
+          onClick: () => postIpc("clear_recent_files"),
+        },
+        { type: "divider" },
+        {
+          label: "Preferences…",
+          shortcut: "Ctrl+,",
+          shortcutAria: "Control+,",
+          onClick: () => openPreferences(),
+        },
+        { type: "divider" },
+        {
+          label: "Exit",
+          shortcut: "Alt+F4",
+          shortcutAria: "Alt+F4",
+          restoreFocus: false,
+          onClick: () => postIpc("close_window"),
+        },
+      );
+      window.CaelUI.openMenuPopover({
+        kind,
+        anchorId,
+        ariaLabel: "File menu",
+        focusFirst,
+        items,
+      });
       return;
     }
 
-    if (titleEl) {
-      titleEl.textContent = s.file_name || "Untitled";
-      titleEl.title = s.file_path || s.file_name || "";
+    if (kind === "edit") {
+      window.CaelUI.openMenuPopover({
+        kind,
+        anchorId,
+        ariaLabel: "Edit menu",
+        focusFirst,
+        items: [
+          {
+            label: "Copy Value",
+            disabled: !hasSelection,
+            onClick: () => {
+              if (state.summary && state.selectedItemId !== null) {
+                postIpc("copy_item", {
+                  doc_version: state.docVersion,
+                  item_id: state.selectedItemId,
+                  mode: "value",
+                });
+              }
+            },
+          },
+          {
+            label: "Copy JSONPath",
+            disabled: !hasSelection,
+            onClick: () => {
+              if (state.summary && state.selectedItemId !== null) {
+                postIpc("copy_item", {
+                  doc_version: state.docVersion,
+                  item_id: state.selectedItemId,
+                  mode: "json_path",
+                });
+              }
+            },
+          },
+          {
+            label: "Copy Pretty JSON",
+            disabled: !hasSelection,
+            onClick: () => {
+              if (state.summary && state.selectedItemId !== null) {
+                postIpc("copy_item", {
+                  doc_version: state.docVersion,
+                  item_id: state.selectedItemId,
+                  mode: "pretty_json",
+                });
+              }
+            },
+          },
+          {
+            label: "Copy File Path",
+            disabled: !hasDoc,
+            onClick: () => {
+              if (state.summary) {
+                postIpc("copy_file_path", { doc_version: state.docVersion });
+              }
+            },
+          },
+          { type: "divider" },
+          {
+            label: "Find…",
+            shortcut: "Ctrl+F",
+            shortcutAria: "Control+F",
+            disabled: !hasDoc,
+            onClick: () => openFindBar(),
+          },
+        ],
+      });
+      return;
     }
-    if (modeEl) {
-      modeEl.textContent = s.mode === "jsonl" ? "JSONL" : "JSON";
+
+    if (kind === "view") {
+      window.CaelUI.openMenuPopover({
+        kind,
+        anchorId,
+        ariaLabel: "View menu",
+        focusFirst,
+        items: [
+          {
+            label: "Command Palette…",
+            shortcut: "Ctrl+K",
+            shortcutAria: "Control+K",
+            onClick: () => openPalette(),
+          },
+          { type: "divider" },
+          {
+            label: "Inspector Panel",
+            role: "menuitemcheckbox",
+            checked: isInspectorVisible(),
+            onClick: () => toggleInspector(),
+          },
+          {
+            label: "Expand All",
+            disabled: !isJson,
+            onClick: () => {
+              if (state.summary && state.summary.mode === "json") {
+                postIpc("expand_shallow", {
+                  doc_version: state.docVersion,
+                  max_depth: 512,
+                  offset: 0,
+                  limit: SLICE_LIMIT,
+                });
+              }
+            },
+          },
+          {
+            label: "Collapse All",
+            disabled: !isJson,
+            onClick: () => {
+              if (state.summary && state.summary.mode === "json") {
+                postIpc("collapse_all", {
+                  doc_version: state.docVersion,
+                  offset: 0,
+                  limit: SLICE_LIMIT,
+                });
+              }
+            },
+          },
+          { type: "divider" },
+          {
+            label: "Zoom In",
+            shortcut: "Ctrl+=",
+            shortcutAria: "Control+=",
+            onClick: () => setZoomPercent(getZoomPercent() + ZOOM_STEP),
+          },
+          {
+            label: "Zoom Out",
+            shortcut: "Ctrl+-",
+            shortcutAria: "Control+-",
+            onClick: () => setZoomPercent(getZoomPercent() - ZOOM_STEP),
+          },
+          {
+            label: "Reset Zoom",
+            shortcut: "Ctrl+0",
+            shortcutAria: "Control+0",
+            onClick: () => setZoomPercent(100),
+          },
+          { type: "divider" },
+          { type: "section", label: "Theme Mode" },
+          {
+            label: "System",
+            role: "menuitemradio",
+            checked: mode === "system",
+            onClick: () => postIpc("set_theme_mode", { mode: "system" }),
+          },
+          {
+            label: "Light",
+            role: "menuitemradio",
+            checked: mode === "light",
+            onClick: () => postIpc("set_theme_mode", { mode: "light" }),
+          },
+          {
+            label: "Dark",
+            role: "menuitemradio",
+            checked: mode === "dark",
+            onClick: () => postIpc("set_theme_mode", { mode: "dark" }),
+          },
+          { type: "divider" },
+          {
+            label: "Always on Top",
+            role: "menuitemcheckbox",
+            checked: Boolean(state.boot.always_on_top),
+            shortcut: "Ctrl+Shift+P",
+            shortcutAria: "Control+Shift+P",
+            onClick: () => postIpc("toggle_always_on_top"),
+          },
+          {
+            label: "Show Memory Metrics",
+            role: "menuitemcheckbox",
+            checked: Boolean(state.boot.show_memory_metrics),
+            onClick: () =>
+              postIpc("set_pref", {
+                key: "show_memory_metrics",
+                value: !state.boot.show_memory_metrics,
+              }),
+          },
+        ],
+      });
     }
-    if (countEl) {
-      if (s.mode === "jsonl") {
-        countEl.textContent = `${s.line_count.toLocaleString()} lines`;
-      } else {
-        countEl.textContent = `${s.node_count.toLocaleString()} nodes (${s.visible_count.toLocaleString()} shown)`;
+  }
+
+  function renderToolbar() {
+    const toolbarEl = el("toolbar");
+    if (!toolbarEl || !window.CaelUI) return;
+    const hasDoc = Boolean(state.summary);
+    const isJson = hasDoc && state.summary.mode === "json";
+    const rightControls = [];
+
+    if (isJson) {
+      rightControls.push({
+        id: "btn-expand-all",
+        label: "Expand",
+        title: "Expand level (2 levels)",
+        ariaLabel: "Expand level",
+        onClick: () => {
+          postIpc("expand_shallow", {
+            doc_version: state.docVersion,
+            max_depth: 2,
+            offset: 0,
+            limit: SLICE_LIMIT,
+          });
+        },
+      });
+      rightControls.push({
+        id: "btn-collapse-all",
+        label: "Collapse",
+        title: "Collapse all",
+        ariaLabel: "Collapse all",
+        onClick: () => {
+          postIpc("collapse_all", {
+            doc_version: state.docVersion,
+            offset: 0,
+            limit: SLICE_LIMIT,
+          });
+        },
+      });
+    }
+
+    window.CaelUI.renderStandardToolbar(toolbarEl, {
+      menus: [
+        { id: "file", kind: "file", label: "File", title: "File menu" },
+        { id: "edit", kind: "edit", label: "Edit", title: "Edit menu" },
+        { id: "view", kind: "view", label: "View", title: "View menu" },
+      ],
+      onOpenMenu: (kind, anchorId, focusFirst) => openToolbarMenu(kind, anchorId, focusFirst),
+      onCommands: () => openPalette(),
+      onAbout: () => openAbout(),
+      quickActions: [
+        {
+          id: "btn-reload",
+          icon: "reload",
+          title: "Reload File (Ctrl+R / F5)",
+          ariaLabel: "Reload file",
+          disabled: !hasDoc,
+          onClick: (e) => {
+            if (!state.summary) return;
+            window.CaelUI.spinIconButton(e.currentTarget);
+            postIpc("reload", { doc_version: state.docVersion });
+          },
+        },
+        {
+          id: "btn-inspector",
+          icon: "toc",
+          title: "Toggle Inspector Panel",
+          ariaLabel: "Inspector panel",
+          ariaPressed: isInspectorVisible(),
+          active: isInspectorVisible(),
+          onClick: () => toggleInspector(),
+        },
+        {
+          id: "btn-find",
+          icon: "search",
+          title: "Find keys, paths, or values (Ctrl+F)",
+          ariaLabel: "Find",
+          disabled: !hasDoc,
+          onClick: () => openFindBar(),
+        },
+      ],
+      rightControls,
+      zoom: {
+        percent: getZoomPercent(),
+        onOut: () => setZoomPercent(getZoomPercent() - ZOOM_STEP),
+        onReset: () => setZoomPercent(100),
+        onIn: () => setZoomPercent(getZoomPercent() + ZOOM_STEP),
+      },
+      theme: {
+        mode: state.boot.theme_mode || "system",
+        onCycle: () => postIpc("cycle_theme_mode"),
+      },
+      pin: {
+        active: Boolean(state.boot.always_on_top),
+        onToggle: () => postIpc("toggle_always_on_top"),
+      },
+    });
+  }
+
+  function updateStatusBar() {
+    const barEl = el("status-bar");
+    if (!barEl || !window.CaelUI) return;
+    const s = state.summary;
+    const showMetrics = Boolean(state.boot.show_memory_metrics);
+    const leftItems = [];
+    const rightItems = [];
+
+    if (!s) {
+      leftItems.push({ text: "Ready", sepBefore: showMetrics });
+    } else {
+      const encText = s.has_bom ? "UTF-8 BOM" : "UTF-8";
+      leftItems.push({
+        text: s.had_invalid_utf8 ? `${encText} · lossy UTF-8` : encText,
+        sepBefore: showMetrics,
+      });
+      if (s.line_ending_label) {
+        leftItems.push({ text: s.line_ending_label, sepBefore: true });
       }
-    }
-    if (sizeEl) {
-      sizeEl.textContent = formatBytes(s.file_size);
-    }
-    if (encEl) {
-      const parts = [s.has_bom ? "UTF-8 BOM" : "UTF-8"];
-      if (s.line_ending_label) parts.push(s.line_ending_label);
-      if (s.had_invalid_utf8) parts.push("lossy UTF-8");
-      encEl.textContent = parts.join(" · ");
-    }
-    if (warnEl) {
+      leftItems.push({
+        text: s.mode === "jsonl" ? "JSONL" : "JSON",
+        sepBefore: true,
+      });
+
       const flags = [];
       if (s.depth_capped) flags.push(`Depth capped (max ${s.max_depth_seen})`);
       if (s.has_bidi_controls) flags.push("BiDi controls");
@@ -168,11 +541,33 @@
         flags.push(`${s.diagnostics.length} diagnostic${s.diagnostics.length === 1 ? "" : "s"}`);
       }
       if (flags.length > 0) {
-        warnEl.textContent = flags.join(" · ");
-        warnEl.classList.remove("hidden");
-      } else {
-        warnEl.classList.add("hidden");
+        leftItems.push({
+          text: flags.join(" · "),
+          extraClass: "cj-sb-warn",
+          sepBefore: true,
+        });
       }
+
+      const countText =
+        s.mode === "jsonl"
+          ? `${s.line_count.toLocaleString()} lines`
+          : `${s.node_count.toLocaleString()} nodes`;
+      rightItems.push({
+        text: `${countText} · ${formatBytes(s.file_size)}`,
+        mono: true,
+      });
+    }
+
+    window.CaelUI.renderStandardStatusBar(barEl, {
+      showMetrics,
+      metricsText: state.lastMetricsText,
+      leftItems,
+      rightItems,
+    });
+
+    if (showMetrics && state.lastMetricsTitle) {
+      const mEl = el("sb-metrics");
+      if (mEl) mEl.title = state.lastMetricsTitle;
     }
   }
 
@@ -253,8 +648,9 @@
     if (!vp || !spacer || !rowsEl || !state.summary) return;
 
     const total = Math.max(0, Number(state.summary.visible_count) || 0);
-    spacer.style.height = `${total * ROW_HEIGHT}px`;
-    rowsEl.style.transform = `translateY(${state.sliceOffset * ROW_HEIGHT}px)`;
+    const rh = getRowHeight();
+    spacer.style.height = `${total * rh}px`;
+    rowsEl.style.transform = `translateY(${state.sliceOffset * rh}px)`;
 
     const frag = document.createDocumentFragment();
     state.rows.forEach((row, i) => {
@@ -352,7 +748,7 @@
     if (!vp || !state.summary) return;
     const total = Math.max(0, Number(state.summary.visible_count) || 0);
     if (total === 0) return;
-    const topIdx = Math.floor(vp.scrollTop / ROW_HEIGHT);
+    const topIdx = Math.floor(vp.scrollTop / getRowHeight());
     const maxOffset = Math.max(0, total - SLICE_LIMIT);
     const offset = Math.max(0, Math.min(maxOffset, topIdx - OVERSCAN_ROWS));
     if (offset === state.lastSliceReqOffset && state.rows.length > 0) return;
@@ -377,8 +773,9 @@
     const moveTo = (targetIdx) => {
       const clamped = Math.max(0, Math.min(total - 1, targetIdx));
       if (vp) {
-        const top = clamped * ROW_HEIGHT;
-        const bot = top + ROW_HEIGHT;
+        const rh = getRowHeight();
+        const top = clamped * rh;
+        const bot = top + rh;
         if (top < vp.scrollTop) vp.scrollTop = top;
         else if (bot > vp.scrollTop + vp.clientHeight) {
           vp.scrollTop = bot - vp.clientHeight;
@@ -571,12 +968,20 @@
       state.boot.font_size = payload.font_size;
       document.documentElement.style.setProperty("--viewer-font-size", `${payload.font_size}px`);
     }
+    if (typeof payload.zoom_percent === "number") {
+      state.boot.zoom_percent = payload.zoom_percent;
+      applyZoomVars();
+      if (state.summary) renderViewport();
+    }
+    if (typeof payload.show_inspector === "boolean") {
+      state.boot.show_inspector = payload.show_inspector;
+      syncInspectorVisibility();
+    }
     if (typeof payload.indent_size === "number") {
       state.boot.indent_size = payload.indent_size;
     }
     if (typeof payload.always_on_top === "boolean") {
       state.boot.always_on_top = payload.always_on_top;
-      syncToolbarButtons();
     }
     if (typeof payload.match_titlebar_color === "boolean") {
       state.boot.match_titlebar_color = payload.match_titlebar_color;
@@ -594,6 +999,8 @@
     if (typeof payload.is_registered === "boolean") {
       state.boot.is_registered = payload.is_registered;
     }
+    renderToolbar();
+    updateStatusBar();
   }
 
   function syncMemoryPolling() {
@@ -601,12 +1008,13 @@
       clearInterval(state.memoryTimer);
       state.memoryTimer = 0;
     }
-    const memEl = el("sb-memory");
     if (!state.boot.show_memory_metrics) {
-      if (memEl) memEl.classList.add("hidden");
+      state.lastMetricsText = "";
+      state.lastMetricsTitle = "";
+      updateStatusBar();
       return;
     }
-    if (memEl) memEl.classList.remove("hidden");
+    updateStatusBar();
     postIpc("request_memory_metrics");
     state.memoryTimer = setInterval(() => {
       postIpc("request_memory_metrics");
@@ -748,7 +1156,7 @@
   function openAbout() {
     if (!window.CaelUI) return;
     window.CaelUI.openAboutModal({
-      name: state.boot.app_name || "CaelJson",
+      name: state.boot.app_name || "CaelJSON",
       version: state.boot.version || "0.1.0",
       description: state.boot.description || "",
       repoUrl: state.boot.repo_url,
@@ -793,6 +1201,29 @@
       {
         badge: "Cmd",
         mode: "commands",
+        title: "Toggle Inspector Panel",
+        sub: "View",
+        run: () => toggleInspector(),
+      },
+      {
+        badge: "Cmd",
+        mode: "commands",
+        title: "Expand All",
+        sub: "JSON mode",
+        run: () => {
+          if (state.summary && state.summary.mode === "json") {
+            postIpc("expand_shallow", {
+              doc_version: state.docVersion,
+              max_depth: 512,
+              offset: 0,
+              limit: SLICE_LIMIT,
+            });
+          }
+        },
+      },
+      {
+        badge: "Cmd",
+        mode: "commands",
         title: "Expand Shallow (2 levels)",
         sub: "JSON mode",
         run: () => {
@@ -824,6 +1255,27 @@
       {
         badge: "Cmd",
         mode: "commands",
+        title: "Zoom In",
+        sub: "Ctrl+=",
+        run: () => setZoomPercent(getZoomPercent() + ZOOM_STEP),
+      },
+      {
+        badge: "Cmd",
+        mode: "commands",
+        title: "Zoom Out",
+        sub: "Ctrl+-",
+        run: () => setZoomPercent(getZoomPercent() - ZOOM_STEP),
+      },
+      {
+        badge: "Cmd",
+        mode: "commands",
+        title: "Reset Zoom (100%)",
+        sub: "Ctrl+0",
+        run: () => setZoomPercent(100),
+      },
+      {
+        badge: "Cmd",
+        mode: "commands",
         title: "Cycle Theme Mode (System / Light / Dark)",
         sub: "Ctrl+Shift+T",
         run: () => postIpc("cycle_theme_mode"),
@@ -838,9 +1290,18 @@
       {
         badge: "Cmd",
         mode: "commands",
-        title: "Reveal File in Explorer",
+        title: "Copy File Path",
         sub: "Current file",
-        run: () => postIpc("reveal_in_explorer"),
+        run: () => {
+          if (state.summary) postIpc("copy_file_path", { doc_version: state.docVersion });
+        },
+      },
+      {
+        badge: "Cmd",
+        mode: "commands",
+        title: revealLabel(),
+        sub: "Current file",
+        run: () => postIpc("reveal_current_file"),
       },
       {
         badge: "Cmd",
@@ -852,7 +1313,7 @@
       {
         badge: "Cmd",
         mode: "commands",
-        title: "About CaelJson",
+        title: "About CaelJSON",
         sub: "Version & updates",
         run: () => openAbout(),
       },
@@ -945,7 +1406,8 @@
         vp.scrollTop = 0;
       }
 
-      syncToolbarButtons();
+      syncDocumentTitle();
+      renderToolbar();
       updateStatusBar();
       renderViewport();
 
@@ -977,7 +1439,7 @@
       if (typeof payload.reveal_row_idx === "number") {
         const vp = el("viewport");
         if (vp) {
-          const targetTop = payload.reveal_row_idx * ROW_HEIGHT;
+          const targetTop = payload.reveal_row_idx * getRowHeight();
           vp.scrollTop = Math.max(0, targetTop - Math.floor(vp.clientHeight / 2));
         }
         if (typeof payload.reveal_item_id === "number") {
@@ -1024,10 +1486,18 @@
       renderRecentFiles();
     },
     onMemoryMetrics: (m) => {
-      const memEl = el("sb-memory");
-      if (!memEl || !m || !state.boot.show_memory_metrics) return;
-      memEl.textContent = `RAM ${formatBytes(m.total_bytes)}`;
-      memEl.title = `Host: ${formatBytes(m.app_bytes)} · WebView: ${formatBytes(m.webview_bytes)} (${m.webview_processes} procs)`;
+      if (!m || !state.boot.show_memory_metrics) return;
+      const text = `RAM ${formatBytes(m.total_bytes)}`;
+      const title = `Host: ${formatBytes(m.app_bytes)} · WebView: ${formatBytes(m.webview_bytes)} (${m.webview_processes} procs)`;
+      state.lastMetricsText = text;
+      state.lastMetricsTitle = title;
+      const memEl = el("sb-metrics");
+      if (memEl) {
+        memEl.textContent = text;
+        memEl.title = title;
+      } else {
+        updateStatusBar();
+      }
     },
     onUpdateResult: (res) => {
       if (window.CaelUI) window.CaelUI.setUpdateResult(res);
@@ -1052,36 +1522,7 @@
   };
 
   function wireDomEvents() {
-    el("btn-open")?.addEventListener("click", () => postIpc("open_dialog"));
     el("btn-empty-open")?.addEventListener("click", () => postIpc("open_dialog"));
-    el("btn-reload")?.addEventListener("click", () => {
-      if (state.summary) postIpc("reload", { doc_version: state.docVersion });
-    });
-    el("btn-expand-all")?.addEventListener("click", () => {
-      if (state.summary && state.summary.mode === "json") {
-        postIpc("expand_shallow", {
-          doc_version: state.docVersion,
-          max_depth: 2,
-          offset: 0,
-          limit: SLICE_LIMIT,
-        });
-      }
-    });
-    el("btn-collapse-all")?.addEventListener("click", () => {
-      if (state.summary && state.summary.mode === "json") {
-        postIpc("collapse_all", {
-          doc_version: state.docVersion,
-          offset: 0,
-          limit: SLICE_LIMIT,
-        });
-      }
-    });
-    el("btn-find")?.addEventListener("click", () => openFindBar());
-    el("btn-palette")?.addEventListener("click", () => openPalette());
-    el("btn-theme")?.addEventListener("click", () => postIpc("cycle_theme_mode"));
-    el("btn-pin")?.addEventListener("click", () => postIpc("toggle_always_on_top"));
-    el("btn-prefs")?.addEventListener("click", () => openPreferences());
-    el("btn-about")?.addEventListener("click", () => openAbout());
     el("diagnostic-banner-close")?.addEventListener("click", () => hideBanner());
 
     el("btn-copy-value")?.addEventListener("click", () => {
@@ -1176,13 +1617,25 @@
         onPreferences: () => openPreferences(),
         onCycleTheme: () => postIpc("cycle_theme_mode"),
         onAlwaysOnTop: () => postIpc("toggle_always_on_top"),
-        onEscape: () => closeFindBar(),
+        onZoomIn: () => setZoomPercent(getZoomPercent() + ZOOM_STEP),
+        onZoomOut: () => setZoomPercent(getZoomPercent() - ZOOM_STEP),
+        onZoomReset: () => setZoomPercent(100),
+        onEscape: () => {
+          if (window.CaelUI.getActivePopover()) {
+            window.CaelUI.closeMenuPopover(true);
+            return true;
+          }
+          return closeFindBar();
+        },
       });
     }
   }
 
+  applyZoomVars();
+  syncInspectorVisibility();
+  syncDocumentTitle();
   renderRecentFiles();
-  syncToolbarButtons();
+  renderToolbar();
   updateStatusBar();
   wireDomEvents();
   syncMemoryPolling();

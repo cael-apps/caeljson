@@ -42,11 +42,11 @@ BEGIN
     BEGIN
         BLOCK "040904b0"
         BEGIN
-            VALUE "FileDescription", "CaelJson JSON & JSONL Viewer"
+            VALUE "FileDescription", "CaelJSON JSON & JSONL Viewer"
             VALUE "FileVersion", "{pkg_ver}"
             VALUE "InternalName", "caeljson"
             VALUE "OriginalFilename", "caeljson.exe"
-            VALUE "ProductName", "CaelJson"
+            VALUE "ProductName", "CaelJSON"
             VALUE "ProductVersion", "{pkg_ver}"
         END
     END
