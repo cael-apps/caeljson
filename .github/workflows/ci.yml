@@ -170,6 +170,11 @@ jobs:
         if: hashFiles('Cargo.toml') != ''
         run: cargo clippy --all-targets -- -D warnings
 
+      - name: Generate synthetic test fixtures
+        if: hashFiles('Cargo.toml') != ''
+        shell: pwsh
+        run: ./scripts/generate-fixtures.ps1
+
       - name: Test
         if: hashFiles('Cargo.toml') != ''
         run: cargo test
