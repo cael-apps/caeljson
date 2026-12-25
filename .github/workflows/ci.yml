@@ -1,0 +1,196 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  schedule:
+    - cron: "0 8 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-and-test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify Tier 1 baseline files and icon assets
+        shell: pwsh
+        run: |
+          $required = @(
+            "README.md",
+            "CHANGELOG.md",
+            "LICENSE",
+            "SECURITY.md",
+            ".gitignore",
+            ".editorconfig",
+            ".gitattributes",
+            ".cargo/config.toml.example",
+            "scripts/setup-local.ps1",
+            "scripts/generate-icon.ps1",
+            "scripts/build-icon-source.ps1",
+            "scripts/generate-fixtures.ps1",
+            "assets/icon-source.png",
+            "assets/icon.ico",
+            "assets/icon_64.rgba",
+            "assets/icon-512.png",
+            "assets/icon-256.png",
+            "assets/icon-128.png"
+          )
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) {
+              throw "Missing required Tier 1 file: $path"
+            }
+          }
+          $rgbaSize = (Get-Item "assets/icon_64.rgba").Length
+          if ($rgbaSize -ne 16384) {
+            throw "Expected assets/icon_64.rgba to be 16384 bytes, got $rgbaSize"
+          }
+
+      - name: Generate and verify synthetic test fixtures
+        shell: powershell
+        run: |
+          powershell -ExecutionPolicy Bypass -File scripts\generate-fixtures.ps1
+          $large = Get-Item "fixtures\generated\large-50mb.json"
+          if ($large.Length -lt 52428800) {
+            throw "large-50mb.json is smaller than 50 MiB: $($large.Length)"
+          }
+          $jsonlLines = 0
+          $sr = [System.IO.File]::OpenText("fixtures\generated\stream-100k.jsonl")
+          try {
+            while ($null -ne $sr.ReadLine()) { $jsonlLines++ }
+          } finally {
+            $sr.Dispose()
+          }
+          if ($jsonlLines -ne 100000) {
+            throw "Expected 100000 lines in stream-100k.jsonl, got $jsonlLines"
+          }
+          $hostile = @(
+            "fixtures\generated\hostile\deep-nesting.json",
+            "fixtures\generated\hostile\bidi-spoof.json",
+            "fixtures\generated\hostile\script-breakout.json",
+            "fixtures\generated\hostile\crlf-bom.json",
+            "fixtures\generated\hostile\malformed-and-invalid-utf8.json"
+          )
+          foreach ($h in $hostile) {
+            if (-not (Test-Path $h)) { throw "Missing hostile fixture: $h" }
+          }
+
+      - name: Setup MSVC environment
+        if: hashFiles('Cargo.toml') != ''
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install Rust toolchain
+        if: hashFiles('Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cargo cache
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test
+
+      - name: Setup Biome
+        if: hashFiles('biome.json') != ''
+        uses: biomejs/setup-biome@v2
+        with:
+          version: "2.6.10"
+
+      - name: Lint frontend assets with Biome
+        if: hashFiles('biome.json') != ''
+        run: biome lint assets
+
+      - name: Validate Winget manifest
+        if: hashFiles('packaging/winget/*.yaml') != ''
+        shell: pwsh
+        run: |
+          $tempManifest = Join-Path $env:RUNNER_TEMP "winget-validate"
+          Copy-Item -Path "packaging\winget" -Destination $tempManifest -Recurse -Force
+          $installerFile = Join-Path $tempManifest "Cael.CaelJson.installer.yaml"
+          if (Test-Path $installerFile) {
+            $updated = (Get-Content -Raw $installerFile) `
+              -replace "REPLACE_WITH_X64_RELEASE_SHA256", ("0" * 64) `
+              -replace "REPLACE_WITH_ARM64_RELEASE_SHA256", ("1" * 64)
+            Set-Content -Path $installerFile -Value $updated -NoNewline
+          }
+          winget validate --manifest $tempManifest --disable-interactivity
+
+  check-and-test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Verify Tier 1 baseline files and icon assets
+        run: |
+          for f in README.md CHANGELOG.md LICENSE SECURITY.md .gitignore .editorconfig .gitattributes \
+                   assets/icon-source.png assets/icon.ico assets/icon_64.rgba \
+                   assets/icon-512.png assets/icon-256.png assets/icon-128.png; do
+            test -f "$f" || { echo "Missing required file: $f" >&2; exit 1; }
+          done
+          rgba_size=$(wc -c < assets/icon_64.rgba)
+          test "$rgba_size" -eq 16384 || { echo "Unexpected icon_64.rgba size: $rgba_size" >&2; exit 1; }
+
+      - name: Install GTK and WebKitGTK dependencies
+        if: hashFiles('Cargo.toml') != ''
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev pkg-config fontconfig
+
+      - name: Install Rust toolchain
+        if: hashFiles('Cargo.toml') != ''
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cargo cache
+        if: hashFiles('Cargo.toml') != ''
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo test
+
+      - name: Build release binary
+        if: hashFiles('Cargo.toml') != ''
+        run: cargo build --release
+
+  security-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Skip RustSec audit before Cargo.lock exists
+        if: hashFiles('Cargo.lock') == ''
+        run: echo "No Cargo.lock present yet (Wave 0 baseline); skipping cargo audit."
+
+      - name: Install cargo-audit
+        if: hashFiles('Cargo.lock') != ''
+        uses: taiki-e/install-action@cargo-audit
+
+      - name: Run RustSec audit
+        if: hashFiles('Cargo.lock') != ''
+        run: cargo audit
