@@ -676,7 +676,13 @@
         tw.className = "cj-twist";
         tw.tabIndex = -1;
         tw.setAttribute("aria-label", row.expanded ? "Collapse node" : "Expand node");
-        tw.textContent = row.expanded ? "▾" : "▸";
+        tw.setAttribute("aria-expanded", row.expanded ? "true" : "false");
+        const icons = window.CaelUI?.ICONS;
+        if (icons) {
+          tw.innerHTML = row.expanded ? icons.chevronDown : icons.chevronRight;
+        } else {
+          tw.textContent = row.expanded ? "▾" : "▸";
+        }
         tw.addEventListener("click", (e) => {
           e.stopPropagation();
           postIpc("toggle_expand", {
@@ -1162,7 +1168,6 @@
       repoUrl: state.boot.repo_url,
       licenseUrl: state.boot.license_url,
       iconUrl: "/icon-128.png",
-      credits: "MIT License. Zero telemetry — all files remain strictly local.",
       onCheckUpdates: () => {
         postIpc("check_updates");
       },

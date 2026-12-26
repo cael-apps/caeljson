@@ -51,7 +51,7 @@ pub fn build_boot_payload(
     initial_file_name: Option<&str>,
 ) -> BootPayload {
     let repo_url = APP_META.repo_url();
-    let license_url = format!("{repo_url}/blob/main/LICENSE");
+    let license_url = "https://opensource.org/license/mit".to_string();
     let safe_recent = cfg
         .recent_files
         .iter()

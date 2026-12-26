@@ -48,7 +48,7 @@ const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 
 const HELP_TEXT: &str = "\
-CaelJSON - Fast offline JSON & JSONL viewer and inspector
+CaelJSON - Fast, offline JSON, JSONL & NDJSON viewer, tree explorer, and JSONPath inspector.
 
 USAGE:
   caeljson [OPTIONS] [FILE]

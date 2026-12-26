@@ -11,7 +11,8 @@ pub const APP_META: AppMeta = AppMeta {
     winget_id: "Cael.CaelJSON",
     repo_owner: "cael-apps",
     repo_slug: "caeljson",
-    description: "Fast offline JSON & JSONL viewer and inspector",
+    description:
+        "Fast, offline JSON, JSONL & NDJSON viewer, tree explorer, and JSONPath inspector.",
     prog_id: "CaelJSON.Document",
     file_type_name: "JSON Document",
     file_extensions: &[".json", ".jsonl", ".ndjson"],
