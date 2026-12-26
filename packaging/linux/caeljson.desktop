@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CaelJSON
+GenericName=JSON & JSONL Viewer
+Comment=Fast, offline JSON, JSONL & NDJSON viewer, tree explorer, and JSONPath inspector
+Exec=/usr/bin/caeljson %f
+Icon=caeljson
+Terminal=false
+Categories=Utility;Viewer;
+MimeType=application/json;application/x-ndjson;application/jsonl;
+StartupNotify=true

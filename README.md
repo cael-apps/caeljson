@@ -1,6 +1,6 @@
 # CaelJSON
 
-**A fast, single-binary offline JSON and JSONL viewer and inspector for Windows and Linux written in Rust.**
+**A fast, single-binary offline JSON, JSONL & NDJSON viewer, tree explorer, and JSONPath inspector for Windows and Linux written in Rust.**
 
 Open `.json`, `.jsonl`, and `.ndjson` files directly from your file manager to inspect deeply nested structures, stream large line-delimited logs, filter keys and paths, and copy formatted values—in a single portable Rust binary with zero Electron or Node.js runtime overhead.
 

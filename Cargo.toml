@@ -31,3 +31,35 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[package.metadata.deb]
+maintainer = "vrabant <3385399+vrabant@users.noreply.github.com>"
+copyright = "2026, CaelJSON Contributors"
+license-file = ["LICENSE", "0"]
+extended-description = "Fast, offline JSON, JSONL & NDJSON viewer, tree explorer, and JSONPath inspector."
+depends = "$auto, fontconfig, xdg-utils"
+section = "utils"
+priority = "optional"
+assets = [
+    ["target/release/caeljson", "usr/bin/caeljson", "755"],
+    ["packaging/linux/caeljson.desktop", "usr/share/applications/caeljson.desktop", "644"],
+    ["assets/icon-512.png", "usr/share/icons/hicolor/512x512/apps/caeljson.png", "644"],
+    ["README.md", "usr/share/doc/caeljson/README.md", "644"],
+]
+
+[package.metadata.generate-rpm]
+auto-req = "no"
+assets = [
+    { source = "target/release/caeljson", dest = "/usr/bin/caeljson", mode = "755" },
+    { source = "packaging/linux/caeljson.desktop", dest = "/usr/share/applications/caeljson.desktop", mode = "644" },
+    { source = "assets/icon-512.png", dest = "/usr/share/icons/hicolor/512x512/apps/caeljson.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/doc/caeljson/LICENSE", mode = "644", doc = true },
+    { source = "README.md", dest = "/usr/share/doc/caeljson/README.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"libgtk-3.so.0()(64bit)" = "*"
+"libwebkit2gtk-4.1.so.0()(64bit)" = "*"
+"libsoup-3.0.so.0()(64bit)" = "*"
+fontconfig = "*"
+xdg-utils = "*"
