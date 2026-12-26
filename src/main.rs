@@ -723,13 +723,27 @@ fn handle_ipc(
             push_theme_update(state, window, webview);
         }
         IpcRequest::CheckUpdates => {
-            let proxy = proxy.clone();
-            let _ = std::thread::Builder::new()
-                .name("caeljson-updater".to_string())
-                .spawn(move || {
-                    let res = updater::check_for_updates(&APP_META, APP_VERSION);
-                    let _ = proxy.send_event(UserEvent::UpdateChecked(res));
-                });
+            use std::sync::atomic::{AtomicBool, Ordering};
+            static UPDATE_CHECK_INFLIGHT: AtomicBool = AtomicBool::new(false);
+            struct Guard;
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    UPDATE_CHECK_INFLIGHT.store(false, Ordering::Release);
+                }
+            }
+            if !UPDATE_CHECK_INFLIGHT.swap(true, Ordering::AcqRel) {
+                let proxy = proxy.clone();
+                let spawned = std::thread::Builder::new()
+                    .name("caeljson-updater".to_string())
+                    .spawn(move || {
+                        let _guard = Guard;
+                        let res = updater::check_for_updates(&APP_META, APP_VERSION);
+                        let _ = proxy.send_event(UserEvent::UpdateChecked(res));
+                    });
+                if spawned.is_err() {
+                    UPDATE_CHECK_INFLIGHT.store(false, Ordering::Release);
+                }
+            }
         }
         IpcRequest::RequestMemoryMetrics => {
             if state.cfg.show_memory_metrics {
