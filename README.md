@@ -113,6 +113,10 @@ This creates deterministic, zero-PII test files in `fixtures/generated/`:
 - `hostile/crlf-bom.json` (UTF-8 BOM + CRLF line endings)
 - `hostile/malformed-and-invalid-utf8.json` (truncated JSON + `0xFF 0xFE` invalid UTF-8 bytes)
 
+### Keeping `target/` Tidy
+
+Run `python scripts/tidy_builds.py` after the last commit of a ticket or task to keep only the newest 4 builds and incremental caches per package (`--look` previews, `--test` runs the self-tests). Do not run it while a build is active on Linux.
+
 ## Privacy Policy
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
