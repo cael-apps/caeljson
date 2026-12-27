@@ -3,9 +3,7 @@
     windows_subsystem = "windows"
 )]
 
-use cael_core::i18n::{
-    sanitize_config_language, write_exported_locale_atomic, I18nBootPayload, Localizer,
-};
+use cael_core::i18n::{sanitize_config_language, write_exported_locale_atomic, Localizer};
 use cael_core::single_instance;
 use cael_core::storage::{
     atomic_write_text, detect_line_ending as detect_storage_line_ending, fingerprint_file,
@@ -1089,9 +1087,8 @@ fn build_response(
 fn handle_custom_protocol(
     path: &str,
     cfg_snapshot: &AppConfig,
+    shared_language: &Arc<Mutex<String>>,
     initial_name: Option<&str>,
-    localizer: &Localizer,
-    i18n: I18nBootPayload,
 ) -> Response<Cow<'static, [u8]>> {
     let clean = path.split('?').next().unwrap_or("/");
     if let Some(asset) = get_asset(clean) {
@@ -1110,21 +1107,28 @@ fn handle_custom_protocol(
         ),
         "/icon-128.png" => build_response(StatusCode::OK, "image/png", Cow::Borrowed(ICON_128_PNG)),
         "/" | "/index.html" => {
+            let current_lang = shared_language
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| cfg_snapshot.language.clone());
+            let (localizer, i18n) = load_runtime_i18n(&current_lang);
+            let mut live_cfg = cfg_snapshot.clone();
+            live_cfg.language = current_lang;
             let sys_dark = windows_assoc::is_system_dark_mode();
             let themes_list = themes::list_themes(&APP_META);
             let is_reg = windows_assoc::is_registered(&APP_META);
             let boot = build_boot_payload(
-                cfg_snapshot,
+                &live_cfg,
                 sys_dark,
                 themes_list,
                 is_reg,
                 initial_name,
-                localizer,
+                &localizer,
                 i18n,
             );
-            let theme_css = themes::resolve_theme_css(&APP_META, &cfg_snapshot.color_theme);
+            let theme_css = themes::resolve_theme_css(&APP_META, &live_cfg.color_theme);
             let custom_css = themes::load_custom_css(&APP_META);
-            let html = render_shell_html(cfg_snapshot, &boot, &theme_css, &custom_css, localizer);
+            let html = render_shell_html(&live_cfg, &boot, &theme_css, &custom_css, &localizer);
             build_response(
                 StatusCode::OK,
                 "text/html; charset=utf-8",
@@ -2164,8 +2168,14 @@ fn handle_ipc(
         IpcRequest::ExportLocaleTemplate { mode } => {
             match build_export_locale_json(&mode, &state.cfg.language) {
                 Ok((default_name, json)) => {
+                    let title_key = if mode == "english" {
+                        "common.prefs.language.export_template"
+                    } else {
+                        "common.prefs.language.export_current"
+                    };
                     let dir = APP_META.locales_dir();
                     let mut dialog = rfd::FileDialog::new()
+                        .set_title(state.localizer.t(title_key))
                         .add_filter("JSON", &["json"])
                         .set_file_name(&default_name);
                     if ensure_safe_dir(&dir).is_ok() {
@@ -2174,7 +2184,10 @@ fn handle_ipc(
                     if let Some(target) = dialog.save_file() {
                         match write_exported_locale_atomic(&target, &json) {
                             Ok(()) => {
-                                let saved = strip_bidi_controls(&target.to_string_lossy());
+                                let saved = target
+                                    .file_name()
+                                    .map(|n| strip_bidi_controls(&n.to_string_lossy()))
+                                    .unwrap_or_else(|| strip_bidi_controls(&default_name));
                                 emit_toast(
                                     webview,
                                     &state
@@ -2351,19 +2364,11 @@ fn main() {
         .with_devtools(launch_opts.devtools)
         .with_incognito(launch_opts.ephemeral)
         .with_custom_protocol(APP_META.slug.to_string(), move |_id, req| {
-            let current_lang = proto_language
-                .lock()
-                .map(|g| g.clone())
-                .unwrap_or_else(|_| cfg_for_proto.language.clone());
-            let (proto_loc, proto_i18n) = load_runtime_i18n(&current_lang);
-            let mut live_cfg = cfg_for_proto.clone();
-            live_cfg.language = current_lang;
             handle_custom_protocol(
                 req.uri().path(),
-                &live_cfg,
+                &cfg_for_proto,
+                &proto_language,
                 initial_name.as_deref(),
-                &proto_loc,
-                proto_i18n,
             )
         })
         .with_navigation_handler(move |uri| uri.starts_with(&nav_prefix))
