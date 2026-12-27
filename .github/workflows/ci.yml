@@ -112,7 +112,7 @@ jobs:
         if: hashFiles('biome.json') != ''
         uses: biomejs/setup-biome@v2
         with:
-          version: "2.6.10"
+          version: "2.6.12"
 
       - name: Lint frontend assets with Biome
         if: hashFiles('biome.json') != ''

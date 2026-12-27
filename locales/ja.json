@@ -37,7 +37,7 @@
     "caeljson.a11y.new_property_key": "新しいプロパティのキー",
     "caeljson.a11y.new_item_type": "新しい項目の型",
     "caeljson.a11y.new_item_value": "新しい項目の値",
-    "caeljson.cli.help": "{app} - {description}\n\n使い方:\n  {slug} [OPTIONS] [FILE]\n\nオプション:\n  -h, --help         このヘルプを表示して終了\n  -V, --version      バージョン情報を表示して終了\n      --register     現在のユーザーに .json / .jsonl / .ndjson の関連付けを登録\n      --unregister   ユーザーごとのファイル関連付けを解除\n      --new-window   既存のウィンドウに転送せず新しいウィンドウを開く",
+    "caeljson.cli.help": "{app} - {description}\n\n使い方:\n  {slug} [オプション] [ファイル]\n\nオプション:\n  -h, --help         このヘルプを表示して終了\n  -V, --version      バージョン情報を表示して終了\n      --register     現在のユーザーに .json / .jsonl / .ndjson の関連付けを登録\n      --unregister   ユーザーごとのファイル関連付けを解除\n      --new-window   既存のウィンドウに転送せず新しいウィンドウを開く",
     "caeljson.cli.register_failed": "ファイル関連付けの登録に失敗しました: {error}",
     "caeljson.cli.unregister_failed": "ファイル関連付けの解除に失敗しました: {error}",
     "caeljson.menu.file": "ファイル",

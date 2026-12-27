@@ -37,7 +37,7 @@
     "caeljson.a11y.new_property_key": "Ключ нової властивості",
     "caeljson.a11y.new_item_type": "Тип нового елемента",
     "caeljson.a11y.new_item_value": "Значення нового елемента",
-    "caeljson.cli.help": "{app} - {description}\n\nВИКОРИСТАННЯ:\n  {slug} [OPTIONS] [FILE]\n\nПАРАМЕТРИ:\n  -h, --help         Показати цю довідку та вийти\n  -V, --version      Показати версію та вийти\n      --register     Зареєструвати асоціації файлів .json, .jsonl і .ndjson для поточного користувача\n      --unregister   Видалити асоціації файлів користувача\n      --new-window   Відкрити нове вікно замість передавання наявному екземпляру",
+    "caeljson.cli.help": "{app} - {description}\n\nВИКОРИСТАННЯ:\n  {slug} [ПАРАМЕТРИ] [ФАЙЛ]\n\nПАРАМЕТРИ:\n  -h, --help         Показати цю довідку та вийти\n  -V, --version      Показати версію та вийти\n      --register     Зареєструвати асоціації файлів .json, .jsonl і .ndjson для поточного користувача\n      --unregister   Видалити асоціації файлів користувача\n      --new-window   Відкрити нове вікно замість передавання наявному екземпляру",
     "caeljson.cli.register_failed": "Не вдалося зареєструвати асоціації файлів: {error}",
     "caeljson.cli.unregister_failed": "Не вдалося видалити асоціації файлів: {error}",
     "caeljson.menu.file": "Файл",

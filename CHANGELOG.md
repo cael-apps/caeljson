@@ -8,7 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Localization support powered by `cael-kit` `v0.3.3` (`cael-core::i18n` and `cael-ui` `i18n.js`), embedding gzip-compressed catalogs at build time for 5 seed locales: `en-US` (English US), `en-GB` (English UK sparse regional delta), `ar` (Arabic RTL with 6-form CLDR plurals), `uk` (Ukrainian with 4-form CLDR plurals), and `ja` (Japanese).
+- **47-Locale Full Pack:** Expanded built-in localization from the 5-locale seed to **47 embedded locales** (**40 full base locales + 7 sparse regional deltas**: `en-GB`, `en-CA`, `en-AU`, `es-419`, `fr-CA`, `de-CH`, `pt-PT`; explicitly excluding `ru` and `he`), including Persian (`fa`) RTL chrome mirroring, African (`sw`, `af`, `am`, `ha`, `yo`), and Asian (`ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`) packs, and bumped `cael-core`, `cael-shell`, and `cael-ui` to `cael-kit` `v0.4.0`.
+- Localization support powered by `cael-kit` (`cael-core::i18n` and `cael-ui` `i18n.js`), embedding gzip-compressed catalogs at build time with lazy decompression.
 - **Preferences → Language** (`Ctrl+,`) with OS locale auto-detection (`language = "system"` in `config.toml`), live language switching and RTL chrome layout updates without restarting, **Reload Locales**, **Open Locales Folder**, and clean JSON template export (`caeljson-en-US.json` or the active locale).
 - Drop-in user locale catalog loading from `%APPDATA%\Cael\CaelJSON\locales\` / `~/.config/cael/caeljson/locales/` and the shared publisher folder `%APPDATA%\Cael\locales\` / `~/.config/cael/locales/`, enforcing strict UTF-8, JSON, BiDi, and size/count caps (while safe DOM `textContent`/`setAttribute` rendering and HTML/JSON escaping defend against hostile strings at runtime, and `check_locales.py` rejects HTML tags in CI/tests).
 - Localized CLI `--help` and `--register`/`--unregister` error output, plus in-app notice/confirmation dialogs.

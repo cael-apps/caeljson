@@ -1,0 +1,23 @@
+{
+  "_meta": {
+    "code": "de-CH",
+    "name": "German (Switzerland)",
+    "nativeName": "Deutsch (Schweiz)",
+    "dir": "ltr",
+    "fallback": "de-DE"
+  },
+  "strings": {
+    "caeljson.a11y.dismiss_notice": "Hinweis schliessen",
+    "caeljson.menu.zoom_in": "Vergrössern",
+    "caeljson.toolbar.reload_title": "Datei neu laden (Ctrl+R / F5)",
+    "caeljson.toolbar.find_title": "Schlüssel, Pfade oder Werte suchen (Ctrl+F)",
+    "caeljson.banner.conflict_file": "«{name}» wurde auf dem Datenträger geändert. Sie haben ungespeicherte Änderungen.",
+    "caeljson.progress.searching": "Suche nach «{query}»…",
+    "caeljson.find.prev_title": "Vorheriger Treffer (Shift+Enter)",
+    "caeljson.find.next_title": "Nächster Treffer (Enter)",
+    "caeljson.find.close_title": "Suche schliessen (Esc)",
+    "caeljson.find.close_aria": "Suche schliessen",
+    "caeljson.prefs.font_size": "Schriftgrösse im Viewer ({size}\u00a0px)",
+    "caeljson.prefs.format_note": "Gilt für bearbeitbare JSON-Dateien (≤ 25 MiB). Grosse, schreibgeschützte, fehlerhafte und JSONL-Dateien werden stets unverändert geöffnet. Ein Klick auf Formatieren oder Minifizieren überschreibt das Speicherformat des aktuellen Dokuments bis zum Speichern."
+  }
+}

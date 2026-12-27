@@ -1,0 +1,40 @@
+{
+  "_meta": {
+    "code": "es-419",
+    "name": "Spanish (Latin America)",
+    "nativeName": "Español (Latinoamérica)",
+    "dir": "ltr",
+    "fallback": "es-ES"
+  },
+  "strings": {
+    "caeljson.menu.reveal_file_manager": "Mostrar en el administrador de archivos",
+    "caeljson.menu.always_on_top": "Siempre visible",
+    "caeljson.banner.conflict_generic": "Este archivo cambió en el disco. Tiene ediciones sin guardar.",
+    "caeljson.banner.conflict_file": "“{name}” cambió en el disco. Tiene ediciones sin guardar.",
+    "caeljson.banner.conflict_keep": "Conservar mis ediciones",
+    "caeljson.progress.searching": "Buscando “{query}”…",
+    "caeljson.find.prev_title": "Coincidencia anterior (Shift+Enter)",
+    "caeljson.find.next_title": "Siguiente coincidencia (Enter)",
+    "caeljson.inspector.empty": "Seleccione un nodo o línea para inspeccionar su valor completo y JSONPath.",
+    "caeljson.inspector.add_child": "Agregar elemento secundario",
+    "caeljson.inspector.add_object_property": "Agregar propiedad de objeto",
+    "caeljson.inspector.append_array_item": "Agregar elemento al final del arreglo",
+    "caeljson.inspector.add": "Agregar",
+    "caeljson.inspector.add_line": "Agregar línea",
+    "caeljson.editor.raw_buffer_limit": "El búfer sin procesar supera el límite de 2 MiB. Deshaga o recorte el contenido antes de aplicar.",
+    "caeljson.editor.err_fix_syntax": "Corrija los errores de sintaxis JSON en el modo Sin procesar antes de editar.",
+    "caeljson.editor.err_apply_raw_tree": "Aplique los cambios pendientes del editor sin procesar antes de editar en el Árbol.",
+    "caeljson.editor.err_apply_raw_inspector": "Aplique los cambios pendientes del editor sin procesar antes de editar en el Inspector.",
+    "caeljson.editor.err_apply_raw_insert": "Aplique los cambios pendientes del editor sin procesar antes de insertar.",
+    "caeljson.editor.err_apply_raw_delete": "Aplique los cambios pendientes del editor sin procesar antes de eliminar.",
+    "caeljson.editor.append_jsonl_line": "Agregar línea JSONL al final",
+    "caeljson.editor.append_to": "Agregar al final de {label}",
+    "caeljson.context.append_line": "Agregar línea al final…",
+    "caeljson.context.append_item": "Agregar elemento al final…",
+    "caeljson.context.append_sibling_item": "Agregar elemento hermano al final…",
+    "caeljson.context.array_fallback": "arreglo",
+    "caeljson.prefs.format_note": "Se aplica a archivos JSON editables (≤ 25 MiB). Los archivos grandes, de solo lectura, mal formados y JSONL siempre se abren sin cambios. Hacer clic en Formatear o Minificar reemplaza explícitamente el formato de guardado del documento actual hasta que se guarde.",
+    "caeljson.palette.placeholder": "Escriba para buscar comandos o temas…",
+    "caeljson.palette.toggle_pin": "Activar o desactivar siempre visible"
+  }
+}

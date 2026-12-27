@@ -37,7 +37,7 @@
     "caeljson.a11y.new_property_key": "مفتاح الخاصية الجديدة",
     "caeljson.a11y.new_item_type": "نوع العنصر الجديد",
     "caeljson.a11y.new_item_value": "قيمة العنصر الجديد",
-    "caeljson.cli.help": "{app} - {description}\n\nالاستخدام:\n  {slug} [OPTIONS] [FILE]\n\nالخيارات:\n  -h, --help         عرض نص المساعدة هذا والخروج\n  -V, --version      عرض معلومات الإصدار والخروج\n      --register     تسجيل ارتباطات الملفات .json و.jsonl و.ndjson للمستخدم الحالي\n      --unregister   إزالة ارتباطات الملفات الخاصة بالمستخدم الحالي\n      --new-window   فتح نافذة جديدة بدلًا من إعادة التوجيه إلى مثيل موجود",
+    "caeljson.cli.help": "{app} - {description}\n\nالاستخدام:\n  {slug} [الخيارات] [ملف]\n\nالخيارات:\n  -h, --help         عرض نص المساعدة هذا والخروج\n  -V, --version      عرض معلومات الإصدار والخروج\n      --register     تسجيل ارتباطات الملفات .json و.jsonl و.ndjson للمستخدم الحالي\n      --unregister   إزالة ارتباطات الملفات الخاصة بالمستخدم الحالي\n      --new-window   فتح نافذة جديدة بدلًا من إعادة التوجيه إلى مثيل موجود",
     "caeljson.cli.register_failed": "فشل تسجيل ارتباطات الملفات: {error}",
     "caeljson.cli.unregister_failed": "فشل إلغاء تسجيل ارتباطات الملفات: {error}",
     "caeljson.menu.file": "ملف",

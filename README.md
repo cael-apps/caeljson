@@ -55,13 +55,13 @@ winget install Cael.CaelJSON
 
 ### Localization
 
-CaelJSON embeds 5 seed locales built on `cael-kit` `v0.3.2`:
+CaelJSON embeds **47 built-in locales** (**40 full base locales + 7 sparse regional deltas**, explicitly excluding `ru` and `he`), keeping the JSON tree, raw editor, and inspector value panes LTR even under RTL (`ar`, `fa`):
 
-- `en-US` — English (US, default base catalog)
-- `en-GB` — English (UK, sparse regional delta)
-- `ar` — Arabic (full RTL chrome layout mirroring and 6-form CLDR plurals, keeping the JSON tree, raw editor, and inspector value panes LTR)
-- `uk` — Ukrainian (4-form CLDR plurals)
-- `ja` — Japanese
+- **Americas & English:** `en-US` (base), `en-GB` (delta → `en-US`), `en-CA` (delta → `en-US`), `en-AU` (delta → `en-GB`), `es-ES`, `es-419` (delta → `es-ES`), `fr-FR`, `fr-CA` (delta → `fr-FR`), `de-DE`, `de-CH` (delta → `de-DE`), `pt-BR`, `pt-PT` (delta → `pt-BR`), `ht`
+- **Europe:** `uk`, `pl`, `nl`, `it`, `fi`, `sv`, `nb`, `da`, `cs`, `tr`, `el`, `hu`, `ro`, `ca`, `sk`, `bg`, `hr`, `lt`, `et`
+- **Middle East (RTL):** `ar`, `fa`
+- **Africa:** `sw`, `af`, `am`, `ha`, `yo`
+- **Asia:** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`
 
 Open **Preferences → Language** (`Ctrl+,`) to switch languages live without restarting (or leave **System default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caeljson-en-US.json` or the active locale) as a starting point for a custom translation.
 

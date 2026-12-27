@@ -1,0 +1,21 @@
+{
+  "_meta": {
+    "code": "fr-CA",
+    "name": "French (Canada)",
+    "nativeName": "Français (Canada)",
+    "dir": "ltr",
+    "fallback": "fr-FR"
+  },
+  "strings": {
+    "caeljson.menu.reveal_explorer": "Afficher dans l’Explorateur",
+    "caeljson.menu.reveal_file_manager": "Afficher dans le gestionnaire de fichiers",
+    "caeljson.toolbar.mode_split": "Fractionné",
+    "caeljson.editor.raw_too_many_chunks": "Le texte brut nécessite trop de segments pour être synchronisé de manière sécuritaire.",
+    "caeljson.editor.err_fix_syntax": "Corrigez les erreurs de syntaxe JSON en mode Brut avant de modifier.",
+    "caeljson.editor.err_apply_raw_tree": "Appliquez les modifications en attente de l’éditeur brut avant de modifier dans l’Arborescence.",
+    "caeljson.editor.err_apply_raw_inspector": "Appliquez les modifications en attente de l’éditeur brut avant de modifier dans l’Inspecteur.",
+    "caeljson.palette.placeholder": "Tapez pour rechercher des commandes ou des thèmes…",
+    "caeljson.palette.switch_split": "Passer en vue fractionnée",
+    "caeljson.dialog.ext_link_refused": "URL externe non sécuritaire refusée."
+  }
+}
