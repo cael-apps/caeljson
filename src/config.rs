@@ -15,6 +15,14 @@ pub const MIN_INDENT_SIZE: u32 = 2;
 pub const MAX_INDENT_SIZE: u32 = 8;
 pub const MAX_RECENT_FILES: usize = 15;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JsonFormatMode {
+    Original,
+    Pretty,
+    Minified,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -31,6 +39,8 @@ pub struct AppConfig {
     pub font_size: u32,
     pub zoom_percent: u32,
     pub indent_size: u32,
+    pub open_format: JsonFormatMode,
+    pub save_format: JsonFormatMode,
     pub window: WindowGeometry,
     pub recent_files: Vec<String>,
 }
@@ -51,6 +61,8 @@ impl Default for AppConfig {
             font_size: 13,
             zoom_percent: DEFAULT_ZOOM_PERCENT,
             indent_size: 2,
+            open_format: JsonFormatMode::Pretty,
+            save_format: JsonFormatMode::Original,
             window: WindowGeometry::default(),
             recent_files: Vec::new(),
         }
@@ -161,5 +173,22 @@ mod tests {
         cfg.push_recent_file("secret.json:ads");
         cfg.push_recent_file("a.json");
         assert_eq!(cfg.recent_files, vec!["a.json", "b.json"]);
+    }
+
+    #[test]
+    fn test_format_mode_defaults_and_serde_roundtrip() {
+        let cfg = AppConfig::default();
+        assert_eq!(cfg.open_format, JsonFormatMode::Pretty);
+        assert_eq!(cfg.save_format, JsonFormatMode::Original);
+
+        let custom = AppConfig {
+            open_format: JsonFormatMode::Original,
+            save_format: JsonFormatMode::Minified,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&custom).unwrap();
+        let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.open_format, JsonFormatMode::Original);
+        assert_eq!(decoded.save_format, JsonFormatMode::Minified);
     }
 }

@@ -4,9 +4,16 @@
 )]
 
 use cael_core::single_instance;
+use cael_core::storage::{
+    atomic_write_text, detect_line_ending as detect_storage_line_ending, fingerprint_file,
+    normalize_save_as_path, ContentFingerprint, LineEnding as StorageLineEnding,
+};
 use cael_core::themes;
 use cael_core::updater;
-use cael_core::util::{canonical_local_regular_file, escape_js_string, strip_bidi_controls};
+use cael_core::util::{
+    canonical_local_regular_file, escape_js_string, paths_equal, strip_bidi_controls,
+};
+use cael_core::watcher::{is_self_save, FileWatcher};
 use cael_core::windows_assoc;
 use cael_shell::appearance::{apply_window_appearance, effective_theme_str, ThemeMode};
 use cael_shell::config_store::{load_from, DebouncedConfigWriter};
@@ -22,12 +29,16 @@ use cael_shell::window::{
 };
 use cael_ui::get_asset;
 use caeljson::config::{
-    AppConfig, MAX_FONT_SIZE, MAX_INDENT_SIZE, MAX_ZOOM_PERCENT, MIN_FONT_SIZE, MIN_INDENT_SIZE,
-    MIN_ZOOM_PERCENT,
+    AppConfig, JsonFormatMode, MAX_FONT_SIZE, MAX_INDENT_SIZE, MAX_ZOOM_PERCENT, MIN_FONT_SIZE,
+    MIN_INDENT_SIZE, MIN_ZOOM_PERCENT,
 };
-use caeljson::engine::{DocumentSummary, IndexedDocument, SearchResult};
+use caeljson::editor::{self, EditError, RawSyncAssembler, SpliceRecord, UndoHistory};
+use caeljson::engine::{
+    is_jsonl_path, DocMode, DocumentSummary, IndexedDocument, LineEndingKind, OriginalJsonStyle,
+    ParseDiagnostic, SearchResult, MAX_EDIT_BYTES, MAX_FILE_BYTES,
+};
 use caeljson::html::{app_origin, build_boot_payload, render_shell_html};
-use caeljson::ipc::{parse_ipc_message, CopyMode, IpcRequest, MAX_IPC_BYTES};
+use caeljson::ipc::{parse_ipc_message, CopyMode, IpcRequest, RawSyncAfter, MAX_IPC_BYTES};
 use caeljson::{APP_META, APP_VERSION};
 use serde::Serialize;
 use std::borrow::Cow;
@@ -120,12 +131,33 @@ enum UserEvent {
         search_gen: u64,
         result: SearchResult,
     },
+    FileChangedOnDisk(PathBuf),
+    ExternalFingerprintChecked {
+        doc_version: u64,
+        path: PathBuf,
+        fingerprint: ContentFingerprint,
+    },
+    RawValidated {
+        doc_version: u64,
+        edit_seq: u64,
+        diagnostics: Vec<ParseDiagnostic>,
+    },
     UpdateChecked(updater::UpdateCheckResult),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AfterDirtyPrompt {
+    NewDocument,
+    OpenDialog,
+    OpenPath(PathBuf),
+    Reload,
+    CloseWindow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PendingDialog {
     OpenExternal(String),
+    UnsavedChanges(AfterDirtyPrompt),
 }
 
 struct AppState {
@@ -133,6 +165,17 @@ struct AppState {
     cfg_writer: DebouncedConfigWriter<AppConfig>,
     doc_version: u64,
     doc: Option<Arc<RwLock<IndexedDocument>>>,
+    undo: Option<UndoHistory>,
+    raw_dirty_pending: bool,
+    raw_sync_assembler: Option<RawSyncAssembler>,
+    raw_validate_gen: Arc<AtomicU64>,
+    pending_after_flush: Option<AfterDirtyPrompt>,
+    watcher: Option<FileWatcher>,
+    last_saved_fp: Option<ContentFingerprint>,
+    ignored_external_fp: Option<ContentFingerprint>,
+    pending_external_fp: Option<ContentFingerprint>,
+    auto_reload_toast_pending: bool,
+    explicit_format_override: Option<JsonFormatMode>,
     /// Strictly monotonic server-side search generation (never overwritten with frontend `query_id`).
     search_gen: Arc<AtomicU64>,
     last_frontend_query_id: u64,
@@ -140,14 +183,81 @@ struct AppState {
     pending_dialog: PendingDialogGuard<PendingDialog>,
 }
 
+impl AppState {
+    fn is_dirty(&self) -> bool {
+        self.raw_dirty_pending || self.undo.as_ref().is_some_and(UndoHistory::is_dirty)
+    }
+
+    fn can_undo(&self) -> bool {
+        self.undo.as_ref().is_some_and(UndoHistory::can_undo)
+    }
+
+    fn can_redo(&self) -> bool {
+        self.undo.as_ref().is_some_and(UndoHistory::can_redo)
+    }
+
+    fn current_edit_gen(&self) -> u64 {
+        self.undo.as_ref().map_or(0, UndoHistory::current_gen)
+    }
+
+    fn ensure_undo(&mut self) -> &mut UndoHistory {
+        self.undo.get_or_insert_with(UndoHistory::new)
+    }
+
+    fn build_summary(&self, doc: &IndexedDocument) -> DocumentSummary {
+        let mut s = doc.summary();
+        s.dirty = self.is_dirty();
+        s.can_undo = self.can_undo();
+        s.can_redo = self.can_redo();
+        s
+    }
+
+    fn reset_doc_ephemeral_state(&mut self) {
+        self.undo = None;
+        self.raw_dirty_pending = false;
+        self.raw_sync_assembler = None;
+        self.pending_after_flush = None;
+        self.ignored_external_fp = None;
+        self.pending_external_fp = None;
+        self.explicit_format_override = None;
+        self.raw_validate_gen.fetch_add(1, Ordering::Release);
+    }
+}
+
 #[derive(Serialize)]
 struct LoadedPayload {
     doc_version: u64,
+    edit_gen: u64,
     summary: DocumentSummary,
     offset: usize,
     rows: Vec<caeljson::engine::ViewportRow>,
     recent_files: Vec<String>,
 }
+
+#[derive(Serialize)]
+struct DocUpdatedPayload {
+    doc_version: u64,
+    edit_gen: u64,
+    sync_raw: bool,
+    summary: DocumentSummary,
+    offset: usize,
+    rows: Vec<caeljson::engine::ViewportRow>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_item_id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_row_idx: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inspection: Option<caeljson::engine::NodeInspection>,
+}
+
+#[derive(Serialize)]
+struct RawDiagPayload {
+    doc_version: u64,
+    edit_seq: u64,
+    diagnostics: Vec<ParseDiagnostic>,
+}
+
+const RAW_PUSH_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Serialize)]
 struct SlicePayload {
@@ -192,6 +302,8 @@ struct ThemeUpdatePayload {
     font_size: u32,
     zoom_percent: u32,
     indent_size: u32,
+    open_format: JsonFormatMode,
+    save_format: JsonFormatMode,
     is_registered: bool,
 }
 
@@ -221,6 +333,657 @@ fn emit_notice(
 ) {
     let spec = AppDialogSpec::notice(level, title, message, detail);
     emit_json(webview, "onDialog", &spec);
+}
+
+fn emit_edit_error(webview: &WebView, msg: &str) {
+    let safe = escape_js_string(&strip_bidi_controls(msg));
+    let _ = webview.evaluate_script(&format!(
+        "window.CaelJsonApp&&window.CaelJsonApp.onEditError(\"{safe}\");"
+    ));
+}
+
+fn format_window_title(file_name: &str, dirty: bool) -> String {
+    let clean_name: String = strip_bidi_controls(file_name)
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}' | '\u{2029}'))
+        .collect();
+    let clean_name = clean_name.trim();
+    if clean_name.is_empty() {
+        APP_META.display_name.to_string()
+    } else if dirty {
+        format!("{} - ● {clean_name}", APP_META.display_name)
+    } else {
+        format!("{} - {clean_name}", APP_META.display_name)
+    }
+}
+
+fn sync_window_title(window: &Window, state: &AppState) {
+    if let Some(doc_arc) = &state.doc {
+        if let Ok(doc) = doc_arc.read() {
+            window.set_title(&format_window_title(&doc.file_name, state.is_dirty()));
+            return;
+        }
+    }
+    window.set_title(APP_META.display_name);
+}
+
+fn push_raw_text_chunked(webview: &WebView, doc_version: u64, edit_gen: u64, text: &str) {
+    let begin = serde_json::json!({
+        "doc_version": doc_version,
+        "edit_gen": edit_gen,
+        "total_bytes": text.len(),
+    });
+    emit_json(webview, "onRawBegin", &begin);
+
+    let mut start = 0usize;
+    while start < text.len() {
+        let mut end = start.saturating_add(RAW_PUSH_CHUNK_BYTES).min(text.len());
+        while end > start && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == start {
+            if let Some(ch) = text[start..].chars().next() {
+                end = start + ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let chunk = serde_json::json!({
+            "doc_version": doc_version,
+            "edit_gen": edit_gen,
+            "data": &text[start..end],
+        });
+        emit_json(webview, "onRawChunk", &chunk);
+        start = end;
+    }
+
+    let end_msg = serde_json::json!({
+        "doc_version": doc_version,
+        "edit_gen": edit_gen,
+    });
+    emit_json(webview, "onRawEnd", &end_msg);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_doc_updated(
+    webview: &WebView,
+    window: &Window,
+    state: &AppState,
+    offset: usize,
+    limit: usize,
+    select_path: Option<&str>,
+    sync_raw: bool,
+) {
+    let Some(doc_arc) = &state.doc else {
+        return;
+    };
+    let (payload, file_name) = {
+        let Ok(mut doc) = doc_arc.write() else {
+            return;
+        };
+        let mut selected_item_id = None;
+        let mut selected_row_idx = None;
+        let mut effective_offset = offset;
+        if let Some(path) = select_path {
+            if let Some(id) = doc.find_node_by_json_path(path) {
+                selected_item_id = Some(id);
+                if let Some(ridx) = doc.reveal_item(id) {
+                    selected_row_idx = Some(ridx);
+                    if ridx < effective_offset || ridx >= effective_offset.saturating_add(limit) {
+                        effective_offset = ridx.saturating_sub(limit / 2);
+                    }
+                }
+            }
+        }
+        let visible_count = doc.visible_count();
+        let clamped_off = effective_offset.min(visible_count.saturating_sub(1));
+        let rows = doc.visible_slice(clamped_off, limit);
+        let inspection =
+            selected_item_id.and_then(|id| doc.inspect_item(id, state.cfg.indent_size as usize));
+        let summary = state.build_summary(&doc);
+        let file_name = doc.file_name.clone();
+        (
+            DocUpdatedPayload {
+                doc_version: state.doc_version,
+                edit_gen: state.current_edit_gen(),
+                sync_raw,
+                summary,
+                offset: clamped_off,
+                rows,
+                selected_item_id,
+                selected_row_idx,
+                inspection,
+            },
+            file_name,
+        )
+    };
+    window.set_title(&format_window_title(&file_name, state.is_dirty()));
+    emit_json(webview, "onDocUpdated", &payload);
+}
+
+fn start_new_document(state: &mut AppState, window: &Window, webview: &WebView) {
+    let next_ver = state.doc_version.wrapping_add(1).max(1);
+    state.doc_version = next_ver;
+    state
+        .pending_open_version
+        .store(next_ver, Ordering::Release);
+    state.search_gen.fetch_add(1, Ordering::Release);
+    state.last_frontend_query_id = 0;
+    state.pending_dialog.clear();
+    state.raw_sync_assembler = None;
+    state.pending_after_flush = None;
+    state.reset_doc_ephemeral_state();
+    state.last_saved_fp = None;
+    state.auto_reload_toast_pending = false;
+    if let Some(w) = state.watcher.as_mut() {
+        w.clear();
+    }
+
+    let doc = IndexedDocument::new_untitled();
+    let summary = state.build_summary(&doc);
+    let rows = doc.visible_slice(0, 180);
+    window.set_title(&format_window_title(&doc.file_name, false));
+    state.doc = Some(Arc::new(RwLock::new(doc)));
+    let payload = LoadedPayload {
+        doc_version: next_ver,
+        edit_gen: 0,
+        summary,
+        offset: 0,
+        rows,
+        recent_files: state.cfg.recent_files.clone(),
+    };
+    emit_json(webview, "onDocumentLoaded", &payload);
+}
+
+fn save_current_document(
+    state: &mut AppState,
+    window: &Window,
+    webview: &WebView,
+    force_save_as: bool,
+) -> bool {
+    let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+        return false;
+    };
+    let (ro_reason, current_path, file_name, has_bom, line_ending, mode, text_snapshot) = {
+        let Ok(doc) = doc_arc.read() else {
+            return false;
+        };
+        let save_text = editor::prepare_save_text(
+            &doc,
+            state.cfg.save_format,
+            state.explicit_format_override,
+            state.cfg.indent_size as usize,
+        );
+        (
+            doc.read_only_reason(),
+            doc.path.clone(),
+            doc.file_name.clone(),
+            doc.has_bom,
+            doc.line_ending,
+            doc.mode,
+            save_text,
+        )
+    };
+    if let Some(reason) = ro_reason {
+        emit_notice(webview, "warning", "Cannot Save (Read-Only)", reason, None);
+        return false;
+    }
+
+    let default_ext = if mode == DocMode::Jsonl {
+        ".jsonl"
+    } else {
+        ".json"
+    };
+    let (target_path, expected_parent) = if !force_save_as {
+        if let Some(ref existing) = current_path {
+            (existing.clone(), existing.parent().map(Path::to_path_buf))
+        } else {
+            let Some(picked) = rfd::FileDialog::new()
+                .set_title("Save JSON or JSONL file")
+                .set_file_name(&file_name)
+                .add_filter("JSON / JSONL", &["json", "jsonl", "ndjson"])
+                .add_filter("All Files", &["*"])
+                .save_file()
+            else {
+                return false;
+            };
+            match normalize_save_as_path(&picked, Some(default_ext), None) {
+                Ok(p) => (p, None),
+                Err(e) => {
+                    emit_notice(webview, "error", "Invalid Save Path", &e.to_string(), None);
+                    return false;
+                }
+            }
+        }
+    } else {
+        let Some(picked) = rfd::FileDialog::new()
+            .set_title("Save As")
+            .set_file_name(&file_name)
+            .add_filter("JSON / JSONL", &["json", "jsonl", "ndjson"])
+            .add_filter("All Files", &["*"])
+            .save_file()
+        else {
+            return false;
+        };
+        match normalize_save_as_path(&picked, Some(default_ext), None) {
+            Ok(p) => (p, None),
+            Err(e) => {
+                emit_notice(webview, "error", "Invalid Save Path", &e.to_string(), None);
+                return false;
+            }
+        }
+    };
+
+    let eol = match line_ending {
+        LineEndingKind::CrLf => StorageLineEnding::CrLf,
+        LineEndingKind::Lf | LineEndingKind::None => StorageLineEnding::Lf,
+        LineEndingKind::Mixed => detect_storage_line_ending(&text_snapshot),
+    };
+
+    let (written, fp) = match atomic_write_text(
+        &target_path,
+        expected_parent.as_deref(),
+        &text_snapshot,
+        eol,
+        has_bom,
+        MAX_EDIT_BYTES,
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            emit_notice(webview, "error", "Save Failed", &e.to_string(), None);
+            return false;
+        }
+    };
+
+    let saved_name = written
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(strip_bidi_controls)
+        .unwrap_or_else(|| "document.json".to_string());
+    let new_mode = if is_jsonl_path(&written) {
+        DocMode::Jsonl
+    } else {
+        DocMode::Json
+    };
+
+    let mut mode_changed = false;
+    if let Ok(mut doc) = doc_arc.write() {
+        doc.path = Some(written.clone());
+        doc.file_name = saved_name.clone();
+        doc.disk_fingerprint = Some(fp);
+        if doc.mode == DocMode::Json {
+            doc.original_style = if text_snapshot.trim().contains('\n') {
+                OriginalJsonStyle::Pretty
+            } else {
+                OriginalJsonStyle::Minified
+            };
+            doc.had_trailing_newline = text_snapshot.ends_with('\n');
+        }
+        if doc.mode != new_mode {
+            mode_changed = true;
+            doc.set_mode_and_reindex(new_mode);
+        }
+    }
+
+    state.last_saved_fp = Some(fp);
+    state.ignored_external_fp = None;
+    state.pending_external_fp = None;
+    state.raw_dirty_pending = false;
+    state.explicit_format_override = None;
+    if let Some(u) = state.undo.as_mut() {
+        u.mark_saved();
+    }
+    if let Some(w) = state.watcher.as_mut() {
+        let _ = w.watch(&written);
+    }
+    let path_str = written.to_string_lossy().into_owned();
+    state.cfg.push_recent_file(&path_str);
+    save_cfg(state);
+
+    emit_json(webview, "onRecentFiles", &state.cfg.recent_files);
+    emit_json(webview, "onConflictCleared", &serde_json::json!({}));
+    if mode_changed {
+        emit_doc_updated(webview, window, state, 0, 180, None, false);
+    } else {
+        sync_window_title(window, state);
+        if let Ok(doc) = doc_arc.read() {
+            let summary = state.build_summary(&doc);
+            emit_json(
+                webview,
+                "onSummaryUpdated",
+                &serde_json::json!({
+                    "doc_version": state.doc_version,
+                    "edit_gen": state.current_edit_gen(),
+                    "summary": summary,
+                }),
+            );
+        }
+    }
+    emit_toast(webview, &format!("Saved {saved_name}"));
+    true
+}
+
+fn guard_or_run(
+    after: AfterDirtyPrompt,
+    state: &mut AppState,
+    window: &Window,
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> bool {
+    if !state.is_dirty() {
+        return execute_after_dirty(after, state, window, webview, proxy);
+    }
+    let title = state
+        .doc
+        .as_ref()
+        .and_then(|d| d.read().ok().map(|g| g.file_name.clone()))
+        .unwrap_or_else(|| "Untitled.json".to_string());
+    let closing = matches!(after, AfterDirtyPrompt::CloseWindow);
+    let id = state.pending_dialog.alloc_id();
+    state.pending_dialog.set(
+        id,
+        state.doc_version,
+        0,
+        PendingDialog::UnsavedChanges(after),
+    );
+    let spec = AppDialogSpec::unsaved_changes(id, &title, closing);
+    emit_json(webview, "onDialog", &spec);
+    false
+}
+
+fn execute_after_dirty(
+    after: AfterDirtyPrompt,
+    state: &mut AppState,
+    window: &Window,
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> bool {
+    match after {
+        AfterDirtyPrompt::NewDocument => {
+            start_new_document(state, window, webview);
+            false
+        }
+        AfterDirtyPrompt::OpenDialog => {
+            let picked = rfd::FileDialog::new()
+                .set_title("Open JSON or JSONL file")
+                .add_filter("JSON / JSONL", &["json", "jsonl", "ndjson"])
+                .add_filter("All Files", &["*"])
+                .pick_file();
+            if let Some(path) = picked {
+                start_open_file(path, state, proxy, webview);
+            }
+            false
+        }
+        AfterDirtyPrompt::OpenPath(path) => {
+            start_open_file(path, state, proxy, webview);
+            false
+        }
+        AfterDirtyPrompt::Reload => {
+            let current_path = state
+                .doc
+                .as_ref()
+                .and_then(|d| d.read().ok().and_then(|g| g.path.clone()));
+            if let Some(path) = current_path {
+                start_open_file(path, state, proxy, webview);
+            }
+            false
+        }
+        AfterDirtyPrompt::CloseWindow => {
+            capture_window_geometry(window, state);
+            true
+        }
+    }
+}
+
+fn apply_edit_result(
+    res: Result<SpliceRecord, EditError>,
+    state: &mut AppState,
+    window: &Window,
+    webview: &WebView,
+    offset: usize,
+    limit: usize,
+    sync_raw: bool,
+) {
+    match res {
+        Ok(splice) => {
+            let target = splice.path_after.clone();
+            state.ensure_undo().record(splice);
+            emit_doc_updated(
+                webview,
+                window,
+                state,
+                offset,
+                limit,
+                target.as_deref(),
+                sync_raw,
+            );
+        }
+        Err(err) => {
+            emit_edit_error(webview, &err.message());
+        }
+    }
+}
+
+fn perform_undo(
+    state: &mut AppState,
+    window: &Window,
+    webview: &WebView,
+    offset: usize,
+    limit: usize,
+) {
+    let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+        return;
+    };
+    let target_opt = if let (Some(history), Ok(mut doc)) = (state.undo.as_mut(), doc_arc.write()) {
+        history.apply_undo(&mut doc)
+    } else {
+        None
+    };
+    if let Some(target_path) = target_opt {
+        state.raw_dirty_pending = false;
+        emit_doc_updated(
+            webview,
+            window,
+            state,
+            offset,
+            limit,
+            target_path.as_deref(),
+            true,
+        );
+    }
+}
+
+fn perform_redo(
+    state: &mut AppState,
+    window: &Window,
+    webview: &WebView,
+    offset: usize,
+    limit: usize,
+) {
+    let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+        return;
+    };
+    let target_opt = if let (Some(history), Ok(mut doc)) = (state.undo.as_mut(), doc_arc.write()) {
+        history.apply_redo(&mut doc)
+    } else {
+        None
+    };
+    if let Some(target_path) = target_opt {
+        state.raw_dirty_pending = false;
+        emit_doc_updated(
+            webview,
+            window,
+            state,
+            offset,
+            limit,
+            target_path.as_deref(),
+            true,
+        );
+    }
+}
+
+fn perform_format_or_minify(
+    minify: bool,
+    state: &mut AppState,
+    window: &Window,
+    webview: &WebView,
+    offset: usize,
+    limit: usize,
+) {
+    let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+        return;
+    };
+    let indent = state.cfg.indent_size as usize;
+    let (res, is_json_mode, orig_style) = if let Ok(mut doc) = doc_arc.write() {
+        let is_json = doc.mode == DocMode::Json;
+        let orig = doc.original_style;
+        let r = if minify {
+            editor::minify_document(&mut doc)
+        } else {
+            editor::format_document(&mut doc, indent)
+        };
+        (r, is_json, orig)
+    } else {
+        return;
+    };
+    let target_mode = if minify {
+        JsonFormatMode::Minified
+    } else {
+        JsonFormatMode::Pretty
+    };
+    match res {
+        Ok(Some(splice)) => {
+            if is_json_mode {
+                state.explicit_format_override = Some(target_mode);
+            }
+            state.ensure_undo().record(splice);
+            state.raw_dirty_pending = false;
+            emit_doc_updated(webview, window, state, offset, limit, None, true);
+        }
+        Ok(None) => {
+            state.raw_dirty_pending = false;
+            let msg = if is_json_mode {
+                state.explicit_format_override = Some(target_mode);
+                match (minify, orig_style) {
+                    (false, OriginalJsonStyle::Minified) => "Already pretty (will save as Pretty)",
+                    (true, OriginalJsonStyle::Pretty) => "Already minified (will save as Minified)",
+                    (false, _) => "Already pretty",
+                    (true, _) => "Already minified",
+                }
+            } else {
+                "Already compact"
+            };
+            emit_toast(webview, msg);
+        }
+        Err(err) => {
+            emit_edit_error(webview, &err.message());
+            emit_toast(webview, &err.message());
+        }
+    }
+}
+
+fn spawn_raw_validation(
+    doc_version: u64,
+    edit_seq: u64,
+    mode: DocMode,
+    text: String,
+    state: &AppState,
+    proxy: &EventLoopProxy<UserEvent>,
+) {
+    let expected_gen = state.raw_validate_gen.fetch_add(1, Ordering::AcqRel) + 1;
+    let cancel_gen = Arc::clone(&state.raw_validate_gen);
+    let proxy = proxy.clone();
+    let _ = std::thread::Builder::new()
+        .name("caeljson-validate".to_string())
+        .spawn(move || {
+            if cancel_gen.load(Ordering::Acquire) != expected_gen {
+                return;
+            }
+            let diagnostics = editor::validate_raw_text(mode, &text);
+            if cancel_gen.load(Ordering::Acquire) == expected_gen {
+                let _ = proxy.send_event(UserEvent::RawValidated {
+                    doc_version,
+                    edit_seq,
+                    diagnostics,
+                });
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_raw_sync(
+    doc_version: u64,
+    edit_seq: u64,
+    text: String,
+    apply: bool,
+    offset: usize,
+    limit: usize,
+    then: Option<RawSyncAfter>,
+    state: &mut AppState,
+    window: &Window,
+    webview: &WebView,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> bool {
+    let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+        return false;
+    };
+    if !apply {
+        let mode = doc_arc.read().map(|d| d.mode).unwrap_or(DocMode::Json);
+        spawn_raw_validation(doc_version, edit_seq, mode, text, state, proxy);
+        return false;
+    }
+
+    let apply_res = if let Ok(mut doc) = doc_arc.write() {
+        editor::apply_raw_text(&mut doc, text)
+    } else {
+        return false;
+    };
+
+    match apply_res {
+        Ok(Some(splice)) => {
+            state.ensure_undo().record(splice);
+            state.raw_dirty_pending = false;
+            emit_doc_updated(webview, window, state, offset, limit, None, false);
+        }
+        Ok(None) => {
+            state.raw_dirty_pending = false;
+            emit_doc_updated(webview, window, state, offset, limit, None, false);
+        }
+        Err(err) => {
+            emit_edit_error(webview, &err.message());
+            return false;
+        }
+    }
+
+    if let Some(pending_after) = state.pending_after_flush.take() {
+        if save_current_document(state, window, webview, false) {
+            return execute_after_dirty(pending_after, state, window, webview, proxy);
+        }
+        return false;
+    }
+
+    if let Some(after_op) = then {
+        match after_op {
+            RawSyncAfter::Save => {
+                let _ = save_current_document(state, window, webview, false);
+            }
+            RawSyncAfter::SaveAs => {
+                let _ = save_current_document(state, window, webview, true);
+            }
+            RawSyncAfter::Undo => perform_undo(state, window, webview, offset, limit),
+            RawSyncAfter::Redo => perform_redo(state, window, webview, offset, limit),
+            RawSyncAfter::Format => {
+                perform_format_or_minify(false, state, window, webview, offset, limit)
+            }
+            RawSyncAfter::Minify => {
+                perform_format_or_minify(true, state, window, webview, offset, limit)
+            }
+            RawSyncAfter::Close => {
+                return guard_or_run(AfterDirtyPrompt::CloseWindow, state, window, webview, proxy);
+            }
+        }
+    }
+    false
 }
 
 fn build_response(
@@ -296,6 +1059,8 @@ fn start_open_file(
     state.search_gen.fetch_add(1, Ordering::Release);
     state.last_frontend_query_id = 0;
     state.pending_dialog.clear();
+    state.raw_sync_assembler = None;
+    state.pending_after_flush = None;
 
     let file_name = path
         .file_name()
@@ -309,10 +1074,13 @@ fn start_open_file(
 
     let proxy = proxy.clone();
     let pending = Arc::clone(&state.pending_open_version);
+    let open_format = state.cfg.open_format;
+    let indent_size = state.cfg.indent_size as usize;
     let _ = std::thread::Builder::new()
         .name("caeljson-indexer".to_string())
         .spawn(move || match IndexedDocument::open_file(&path) {
-            Ok(doc) => {
+            Ok(mut doc) => {
+                doc.apply_open_format(open_format, indent_size);
                 if pending.load(Ordering::Acquire) == next_ver {
                     let _ = proxy.send_event(UserEvent::DocLoaded {
                         doc_version: next_ver,
@@ -361,6 +1129,8 @@ fn push_theme_update(state: &AppState, window: &Window, webview: &WebView) {
         font_size: state.cfg.font_size,
         zoom_percent: state.cfg.zoom_percent,
         indent_size: state.cfg.indent_size,
+        open_format: state.cfg.open_format,
+        save_format: state.cfg.save_format,
         is_registered: windows_assoc::is_registered(&APP_META),
     };
     emit_json(webview, "onThemeUpdated", &payload);
@@ -385,29 +1155,390 @@ fn handle_ipc(
     };
 
     match req {
+        IpcRequest::NewDocument => {
+            return guard_or_run(AfterDirtyPrompt::NewDocument, state, window, webview, proxy);
+        }
         IpcRequest::OpenDialog => {
-            let picked = rfd::FileDialog::new()
-                .set_title("Open JSON or JSONL file")
-                .add_filter("JSON / JSONL", &["json", "jsonl", "ndjson"])
-                .add_filter("All Files", &["*"])
-                .pick_file();
-            if let Some(path) = picked {
-                start_open_file(path, state, proxy, webview);
-            }
+            return guard_or_run(AfterDirtyPrompt::OpenDialog, state, window, webview, proxy);
         }
         IpcRequest::OpenPath { path } => {
-            start_open_file(PathBuf::from(path), state, proxy, webview);
+            return guard_or_run(
+                AfterDirtyPrompt::OpenPath(PathBuf::from(path)),
+                state,
+                window,
+                webview,
+                proxy,
+            );
+        }
+        IpcRequest::Save { doc_version } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let _ = save_current_document(state, window, webview, false);
+        }
+        IpcRequest::SaveAs { doc_version } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let _ = save_current_document(state, window, webview, true);
+        }
+        IpcRequest::MarkRawDirty { doc_version } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            if !state.raw_dirty_pending {
+                state.raw_dirty_pending = true;
+                sync_window_title(window, state);
+            }
         }
         IpcRequest::Reload { doc_version } => {
             if doc_version != state.doc_version {
                 return false;
             }
-            let current_path = state
-                .doc
-                .as_ref()
-                .and_then(|d| d.read().ok().and_then(|g| g.path.clone()));
-            if let Some(path) = current_path {
-                start_open_file(path, state, proxy, webview);
+            return guard_or_run(AfterDirtyPrompt::Reload, state, window, webview, proxy);
+        }
+        IpcRequest::Undo {
+            doc_version,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            perform_undo(state, window, webview, offset, limit);
+        }
+        IpcRequest::Redo {
+            doc_version,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            perform_redo(state, window, webview, offset, limit);
+        }
+        IpcRequest::FormatDoc {
+            doc_version,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            perform_format_or_minify(false, state, window, webview, offset, limit);
+        }
+        IpcRequest::MinifyDoc {
+            doc_version,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            perform_format_or_minify(true, state, window, webview, offset, limit);
+        }
+        IpcRequest::EditNodeValue {
+            doc_version,
+            node_id,
+            kind,
+            value,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+                return false;
+            };
+            let res = if let Ok(mut doc) = doc_arc.write() {
+                editor::edit_node_value(&mut doc, node_id, kind, &value)
+            } else {
+                return false;
+            };
+            apply_edit_result(res, state, window, webview, offset, limit, true);
+        }
+        IpcRequest::RenameNodeKey {
+            doc_version,
+            node_id,
+            new_key,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+                return false;
+            };
+            let res = if let Ok(mut doc) = doc_arc.write() {
+                editor::rename_node_key(&mut doc, node_id, &new_key)
+            } else {
+                return false;
+            };
+            apply_edit_result(res, state, window, webview, offset, limit, true);
+        }
+        IpcRequest::AddNodeChild {
+            doc_version,
+            parent_id,
+            key,
+            kind,
+            value,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+                return false;
+            };
+            let indent = state.cfg.indent_size as usize;
+            let res = if let Ok(mut doc) = doc_arc.write() {
+                editor::add_node_child(&mut doc, parent_id, key.as_deref(), kind, &value, indent)
+            } else {
+                return false;
+            };
+            apply_edit_result(res, state, window, webview, offset, limit, true);
+        }
+        IpcRequest::DeleteNode {
+            doc_version,
+            node_id,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+                return false;
+            };
+            let res = if let Ok(mut doc) = doc_arc.write() {
+                editor::delete_node(&mut doc, node_id)
+            } else {
+                return false;
+            };
+            apply_edit_result(res, state, window, webview, offset, limit, true);
+        }
+        IpcRequest::EditJsonlLine {
+            doc_version,
+            line_idx,
+            value,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+                return false;
+            };
+            let res = if let Ok(mut doc) = doc_arc.write() {
+                editor::edit_jsonl_line(&mut doc, line_idx, &value)
+            } else {
+                return false;
+            };
+            apply_edit_result(res, state, window, webview, offset, limit, true);
+        }
+        IpcRequest::AddJsonlLine {
+            doc_version,
+            value,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+                return false;
+            };
+            let res = if let Ok(mut doc) = doc_arc.write() {
+                editor::add_jsonl_line(&mut doc, &value)
+            } else {
+                return false;
+            };
+            apply_edit_result(res, state, window, webview, offset, limit, true);
+        }
+        IpcRequest::InsertJsonlLineAfter {
+            doc_version,
+            line_idx,
+            value,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+                return false;
+            };
+            let res = if let Ok(mut doc) = doc_arc.write() {
+                editor::insert_jsonl_line_after(&mut doc, line_idx, &value)
+            } else {
+                return false;
+            };
+            apply_edit_result(res, state, window, webview, offset, limit, true);
+        }
+        IpcRequest::DeleteJsonlLine {
+            doc_version,
+            line_idx,
+            offset,
+            limit,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = state.doc.as_ref().map(Arc::clone) else {
+                return false;
+            };
+            let res = if let Ok(mut doc) = doc_arc.write() {
+                editor::delete_jsonl_line(&mut doc, line_idx)
+            } else {
+                return false;
+            };
+            apply_edit_result(res, state, window, webview, offset, limit, true);
+        }
+        IpcRequest::RequestRawText { doc_version } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(doc_arc) = &state.doc else {
+                return false;
+            };
+            let raw_opt = doc_arc.read().ok().and_then(|d| {
+                let s = d.summary();
+                if s.raw_editable {
+                    Some(d.raw_text().to_string())
+                } else {
+                    None
+                }
+            });
+            if let Some(raw) = raw_opt {
+                push_raw_text_chunked(webview, doc_version, state.current_edit_gen(), &raw);
+            } else {
+                emit_toast(
+                    webview,
+                    "Raw editor unavailable for read-only or files over 2 MiB.",
+                );
+            }
+        }
+        IpcRequest::RawSync {
+            doc_version,
+            edit_seq,
+            text,
+            apply,
+            offset,
+            limit,
+            after_op,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            return finish_raw_sync(
+                doc_version,
+                edit_seq,
+                text,
+                apply,
+                offset,
+                limit,
+                after_op,
+                state,
+                window,
+                webview,
+                proxy,
+            );
+        }
+        IpcRequest::RawSyncBegin {
+            doc_version,
+            edit_seq,
+            total_bytes,
+            total_chunks,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            match RawSyncAssembler::begin(doc_version, edit_seq, total_bytes, total_chunks) {
+                Ok(asm) => state.raw_sync_assembler = Some(asm),
+                Err(err) => {
+                    state.raw_sync_assembler = None;
+                    emit_edit_error(webview, &err.message());
+                }
+            }
+        }
+        IpcRequest::RawSyncChunk {
+            doc_version,
+            edit_seq,
+            chunk_idx,
+            data,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            if let Some(asm) = state.raw_sync_assembler.as_mut() {
+                if let Err(err) = asm.push_chunk(doc_version, edit_seq, chunk_idx, &data) {
+                    state.raw_sync_assembler = None;
+                    emit_edit_error(webview, &err.message());
+                }
+            }
+        }
+        IpcRequest::RawSyncCommit {
+            doc_version,
+            edit_seq,
+            apply,
+            offset,
+            limit,
+            after_op,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            let Some(asm) = state.raw_sync_assembler.take() else {
+                return false;
+            };
+            match asm.commit(doc_version, edit_seq) {
+                Ok(text) => {
+                    return finish_raw_sync(
+                        doc_version,
+                        edit_seq,
+                        text,
+                        apply,
+                        offset,
+                        limit,
+                        after_op,
+                        state,
+                        window,
+                        webview,
+                        proxy,
+                    );
+                }
+                Err(err) => {
+                    emit_edit_error(webview, &err.message());
+                }
+            }
+        }
+        IpcRequest::ResolveExternalConflict {
+            doc_version,
+            choice,
+        } => {
+            if doc_version != state.doc_version {
+                return false;
+            }
+            match choice.as_str() {
+                "reload" => {
+                    let current_path = state
+                        .doc
+                        .as_ref()
+                        .and_then(|d| d.read().ok().and_then(|g| g.path.clone()));
+                    if let Some(path) = current_path {
+                        state.reset_doc_ephemeral_state();
+                        start_open_file(path, state, proxy, webview);
+                    }
+                }
+                "keep" => {
+                    state.ignored_external_fp = state.pending_external_fp.take();
+                    emit_json(webview, "onConflictCleared", &serde_json::json!({}));
+                }
+                _ => {}
             }
         }
         IpcRequest::GetSlice {
@@ -712,6 +1843,16 @@ fn handle_ipc(
                         state.cfg.indent_size = (n as u32).clamp(MIN_INDENT_SIZE, MAX_INDENT_SIZE);
                     }
                 }
+                "open_format" => {
+                    if let Ok(mode) = serde_json::from_value::<JsonFormatMode>(value) {
+                        state.cfg.open_format = mode;
+                    }
+                }
+                "save_format" => {
+                    if let Ok(mode) = serde_json::from_value::<JsonFormatMode>(value) {
+                        state.cfg.save_format = mode;
+                    }
+                }
                 _ => return false,
             }
             save_cfg(state);
@@ -795,15 +1936,37 @@ fn handle_ipc(
             emit_json(webview, "onDialog", &spec);
         }
         IpcRequest::DialogResponse { id, choice } => {
-            if let Some(PendingDialog::OpenExternal(url)) =
-                state
-                    .pending_dialog
-                    .take_matching(id, state.doc_version, 0, |_| true)
+            if let Some(kind) = state
+                .pending_dialog
+                .take_matching(id, state.doc_version, 0, |_| true)
             {
-                if choice == "open" {
-                    if let Err(e) = windows_assoc::open_external_url(&url) {
-                        emit_notice(webview, "warning", "External Link Blocked", &e, None);
+                match kind {
+                    PendingDialog::OpenExternal(url) => {
+                        if choice == "open" {
+                            if let Err(e) = windows_assoc::open_external_url(&url) {
+                                emit_notice(webview, "warning", "External Link Blocked", &e, None);
+                            }
+                        }
                     }
+                    PendingDialog::UnsavedChanges(after) => match choice.as_str() {
+                        "save" => {
+                            if state.raw_dirty_pending {
+                                state.pending_after_flush = Some(after);
+                                emit_json(
+                                    webview,
+                                    "onRequestRawFlushForSave",
+                                    &serde_json::json!({ "doc_version": state.doc_version }),
+                                );
+                            } else if save_current_document(state, window, webview, false) {
+                                return execute_after_dirty(after, state, window, webview, proxy);
+                            }
+                        }
+                        "discard" => {
+                            state.reset_doc_ephemeral_state();
+                            return execute_after_dirty(after, state, window, webview, proxy);
+                        }
+                        _ => {}
+                    },
                 }
             }
         }
@@ -842,8 +2005,7 @@ fn handle_ipc(
             emit_toast(webview, "Cleared recent files.");
         }
         IpcRequest::CloseWindow => {
-            capture_window_geometry(window, state);
-            return true;
+            return guard_or_run(AfterDirtyPrompt::CloseWindow, state, window, webview, proxy);
         }
     }
     false
@@ -1015,11 +2177,28 @@ fn main() {
     let mut webview_opt = Some(webview);
     window.set_visible(true);
 
+    let watch_proxy = proxy.clone();
+    let watcher = FileWatcher::new(move |path| {
+        let _ = watch_proxy.send_event(UserEvent::FileChangedOnDisk(path));
+    })
+    .ok();
+
     let mut state = AppState {
         cfg: cfg.clone(),
         cfg_writer: DebouncedConfigWriter::new(cfg_path),
         doc_version: 0,
         doc: None,
+        undo: None,
+        raw_dirty_pending: false,
+        raw_sync_assembler: None,
+        raw_validate_gen: Arc::new(AtomicU64::new(0)),
+        pending_after_flush: None,
+        watcher,
+        last_saved_fp: None,
+        ignored_external_fp: None,
+        pending_external_fp: None,
+        auto_reload_toast_pending: false,
+        explicit_format_override: None,
         search_gen: Arc::new(AtomicU64::new(0)),
         last_frontend_query_id: 0,
         pending_open_version: Arc::new(AtomicU64::new(0)),
@@ -1040,8 +2219,20 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                capture_window_geometry(&window, &mut state);
-                *control_flow = ControlFlow::Exit;
+                if let Some(wv) = webview_opt.as_ref() {
+                    if guard_or_run(
+                        AfterDirtyPrompt::CloseWindow,
+                        &mut state,
+                        &window,
+                        wv,
+                        &proxy,
+                    ) {
+                        *control_flow = ControlFlow::Exit;
+                    }
+                } else {
+                    capture_window_geometry(&window, &mut state);
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             Event::UserEvent(user_event) => {
                 let Some(wv) = webview_opt.as_ref() else {
@@ -1057,39 +2248,140 @@ fn main() {
                         window.set_minimized(false);
                         window.set_focus();
                         if let Some(path) = path_opt {
-                            start_open_file(path, &mut state, &proxy, wv);
+                            if guard_or_run(
+                                AfterDirtyPrompt::OpenPath(path),
+                                &mut state,
+                                &window,
+                                wv,
+                                &proxy,
+                            ) {
+                                *control_flow = ControlFlow::Exit;
+                            }
                         }
                     }
                     UserEvent::DocLoaded { doc_version, doc } => {
                         if doc_version != state.doc_version {
                             return;
                         }
-                        let summary = doc.summary();
+                        state.reset_doc_ephemeral_state();
+                        state.last_saved_fp = doc.disk_fingerprint;
+                        let watch_path = doc.path.clone();
+                        if let Some(w) = state.watcher.as_mut() {
+                            if let Some(ref wp) = watch_path {
+                                let _ = w.watch(wp);
+                            } else {
+                                w.clear();
+                            }
+                        }
+                        let summary = state.build_summary(&doc);
                         let rows = doc.visible_slice(0, 180);
                         if !summary.file_path.is_empty() {
                             state.cfg.push_recent_file(&summary.file_path);
                             save_cfg(&state);
                         }
-                        let clean_name: String = strip_bidi_controls(&summary.file_name)
-                            .chars()
-                            .filter(|c| !c.is_control() && !matches!(*c, '\u{2028}' | '\u{2029}'))
-                            .collect();
-                        let clean_name = clean_name.trim();
-                        let title = if clean_name.is_empty() {
-                            APP_META.display_name.to_string()
-                        } else {
-                            format!("{} - {clean_name}", APP_META.display_name)
-                        };
-                        window.set_title(&title);
+                        window.set_title(&format_window_title(&summary.file_name, false));
                         let payload = LoadedPayload {
                             doc_version,
+                            edit_gen: 0,
                             summary,
                             offset: 0,
                             rows,
                             recent_files: state.cfg.recent_files.clone(),
                         };
                         state.doc = Some(Arc::new(RwLock::new(*doc)));
+                        emit_json(wv, "onConflictCleared", &serde_json::json!({}));
                         emit_json(wv, "onDocumentLoaded", &payload);
+                        if state.auto_reload_toast_pending {
+                            state.auto_reload_toast_pending = false;
+                            emit_toast(wv, "Reloaded from disk");
+                        }
+                    }
+                    UserEvent::FileChangedOnDisk(path) => {
+                        let doc_ver = state.doc_version;
+                        let matches_current = state.doc.as_ref().is_some_and(|d| {
+                            d.read()
+                                .ok()
+                                .and_then(|g| g.path.as_ref().map(|p| paths_equal(p, &path)))
+                                .unwrap_or(false)
+                        });
+                        if !matches_current {
+                            return;
+                        }
+                        let bg_proxy = proxy.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("caeljson-fp".to_string())
+                            .spawn(move || {
+                                if let Ok(fingerprint) = fingerprint_file(&path, MAX_FILE_BYTES) {
+                                    let _ = bg_proxy.send_event(
+                                        UserEvent::ExternalFingerprintChecked {
+                                            doc_version: doc_ver,
+                                            path,
+                                            fingerprint,
+                                        },
+                                    );
+                                }
+                            });
+                    }
+                    UserEvent::ExternalFingerprintChecked {
+                        doc_version,
+                        path,
+                        fingerprint,
+                    } => {
+                        if doc_version != state.doc_version {
+                            return;
+                        }
+                        let (matches_path, disk_fp, file_name) = match state.doc.as_ref() {
+                            Some(d) => match d.read() {
+                                Ok(g) => (
+                                    g.path.as_ref().is_some_and(|p| paths_equal(p, &path)),
+                                    g.disk_fingerprint,
+                                    g.file_name.clone(),
+                                ),
+                                Err(_) => return,
+                            },
+                            None => return,
+                        };
+                        if !matches_path {
+                            return;
+                        }
+                        if is_self_save(state.last_saved_fp, fingerprint)
+                            || state.ignored_external_fp == Some(fingerprint)
+                            || disk_fp == Some(fingerprint)
+                        {
+                            return;
+                        }
+                        if !state.is_dirty() {
+                            state.auto_reload_toast_pending = true;
+                            start_open_file(path, &mut state, &proxy, wv);
+                        } else {
+                            state.pending_external_fp = Some(fingerprint);
+                            emit_json(
+                                wv,
+                                "onExternalConflict",
+                                &serde_json::json!({
+                                    "doc_version": doc_version,
+                                    "file_name": file_name,
+                                }),
+                            );
+                        }
+                    }
+                    UserEvent::RawValidated {
+                        doc_version,
+                        edit_seq,
+                        diagnostics,
+                    } => {
+                        if doc_version != state.doc_version {
+                            return;
+                        }
+                        emit_json(
+                            wv,
+                            "onRawDiagnostics",
+                            &RawDiagPayload {
+                                doc_version,
+                                edit_seq,
+                                diagnostics,
+                            },
+                        );
                     }
                     UserEvent::DocLoadFailed {
                         doc_version,

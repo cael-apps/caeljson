@@ -1,16 +1,23 @@
+use crate::config::JsonFormatMode;
+use cael_core::storage::{compute_fingerprint, ContentFingerprint};
 use cael_core::util::{
     canonical_local_regular_file, contains_bidi_control, open_nofollow, strip_bidi_controls,
     LocalFileError,
 };
 use serde::Serialize;
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+pub const MAX_EDIT_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_RAW_TEXTAREA_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_INLINE_EDIT_BYTES: usize = 64 * 1024;
 pub const MAX_SAFE_DEPTH: usize = 512;
 pub const MAX_NODES: usize = 4_000_000;
+const MAX_RESTORE_EXPANDED_PATHS: usize = 2_000;
 const SEARCH_CHUNK_BYTES: usize = 64 * 1024;
 pub const MAX_SEARCH_RESULTS: usize = 500;
 pub const MAX_SEARCH_COUNT: usize = 50_000;
@@ -107,6 +114,12 @@ pub struct JsonNode {
     pub expanded: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginalJsonStyle {
+    Pretty,
+    Minified,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct ViewportRow {
     pub id: u32,
@@ -119,6 +132,9 @@ pub struct ViewportRow {
     pub expanded: bool,
     pub is_opaque_capped: bool,
     pub has_bidi: bool,
+    pub parent_id: Option<u32>,
+    pub parent_kind: Option<NodeKind>,
+    pub has_key: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +153,14 @@ pub struct DocumentSummary {
     pub has_bidi_controls: bool,
     pub depth_capped: bool,
     pub max_depth_seen: usize,
+    pub read_only: bool,
+    pub read_only_reason: Option<String>,
+    pub raw_editable: bool,
+    pub has_syntax_errors: bool,
+    pub is_untitled: bool,
+    pub dirty: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
     pub diagnostics: Vec<ParseDiagnostic>,
 }
 
@@ -146,12 +170,19 @@ pub struct NodeInspection {
     pub kind: NodeKind,
     pub kind_label: &'static str,
     pub key_display: String,
+    pub raw_key: Option<String>,
+    pub edit_value: Option<String>,
     pub json_path: String,
     pub byte_size: u64,
     pub child_count: u32,
     pub is_opaque_capped: bool,
     pub has_bidi: bool,
     pub truncated: bool,
+    pub can_rename: bool,
+    pub can_edit_value: bool,
+    pub can_add_child: bool,
+    pub can_delete: bool,
+    pub is_root: bool,
     pub preview: String,
 }
 
@@ -225,7 +256,11 @@ pub struct IndexedDocument {
     pub had_invalid_utf8: bool,
     pub has_bidi_controls: bool,
     pub depth_capped: bool,
+    pub node_limit_hit: bool,
     pub max_depth_seen: usize,
+    pub original_style: OriginalJsonStyle,
+    pub had_trailing_newline: bool,
+    pub disk_fingerprint: Option<ContentFingerprint>,
     pub diagnostics: Vec<ParseDiagnostic>,
     /// Always valid UTF-8 (lossily converted once if source had invalid UTF-8 bytes),
     /// with any leading UTF-8 BOM stripped so byte offsets start at logical offset 0.
@@ -237,6 +272,15 @@ pub struct IndexedDocument {
 }
 
 impl IndexedDocument {
+    pub fn new_untitled() -> Self {
+        let mut doc = Self::from_bytes(b"{}\n", "Untitled.json", false);
+        doc.path = None;
+        doc.disk_fingerprint = None;
+        doc.original_style = OriginalJsonStyle::Pretty;
+        doc.had_trailing_newline = true;
+        doc
+    }
+
     pub fn open_file(path: &Path) -> Result<Self, LoadError> {
         let clean = canonical_local_regular_file(path).map_err(|err| match err {
             LocalFileError::UncBlocked(p) => {
@@ -264,6 +308,7 @@ impl IndexedDocument {
             return Err(LoadError::TooLarge(raw.len() as u64));
         }
 
+        let disk_fingerprint = Some(compute_fingerprint(&raw));
         let file_name = clean
             .file_name()
             .and_then(|s| s.to_str())
@@ -272,6 +317,7 @@ impl IndexedDocument {
         let force_jsonl = is_jsonl_extension(&clean);
         let mut doc = Self::from_bytes(&raw, &file_name, force_jsonl);
         doc.path = Some(clean);
+        doc.disk_fingerprint = disk_fingerprint;
         Ok(doc)
     }
 
@@ -304,6 +350,12 @@ impl IndexedDocument {
         };
 
         let has_bidi_controls = contains_bidi_control(&text);
+        let had_trailing_newline = text.ends_with('\n');
+        let original_style = if text.trim().contains('\n') {
+            OriginalJsonStyle::Pretty
+        } else {
+            OriginalJsonStyle::Minified
+        };
         let mode = if force_jsonl {
             DocMode::Jsonl
         } else {
@@ -320,7 +372,11 @@ impl IndexedDocument {
             had_invalid_utf8,
             has_bidi_controls,
             depth_capped: false,
+            node_limit_hit: false,
             max_depth_seen: 0,
+            original_style,
+            had_trailing_newline,
+            disk_fingerprint: None,
             diagnostics,
             text,
             nodes: Vec::new(),
@@ -335,7 +391,229 @@ impl IndexedDocument {
         doc
     }
 
+    pub fn apply_open_format(&mut self, open_format: JsonFormatMode, indent_size: usize) {
+        if self.mode != DocMode::Json
+            || self.read_only_reason().is_some()
+            || self.has_syntax_errors()
+            || open_format == JsonFormatMode::Original
+        {
+            return;
+        }
+        match open_format {
+            JsonFormatMode::Original => {}
+            JsonFormatMode::Pretty => {
+                if self.original_style == OriginalJsonStyle::Pretty {
+                    return;
+                }
+                let mut formatted =
+                    pretty_print_json_iterative(&self.text, indent_size.clamp(2, 8));
+                if self.had_trailing_newline && !formatted.ends_with('\n') {
+                    formatted.push('\n');
+                }
+                if formatted != self.text && (formatted.len() as u64) <= MAX_EDIT_BYTES {
+                    let orig_style = self.original_style;
+                    let orig_fp = self.disk_fingerprint;
+                    self.replace_text_and_reindex(formatted, false);
+                    self.original_style = orig_style;
+                    self.disk_fingerprint = orig_fp;
+                }
+            }
+            JsonFormatMode::Minified => {
+                if self.original_style == OriginalJsonStyle::Minified {
+                    return;
+                }
+                let mut minified = minify_json_iterative(&self.text);
+                if self.had_trailing_newline && !minified.ends_with('\n') {
+                    minified.push('\n');
+                }
+                if minified != self.text && (minified.len() as u64) <= MAX_EDIT_BYTES {
+                    let orig_style = self.original_style;
+                    let orig_fp = self.disk_fingerprint;
+                    self.replace_text_and_reindex(minified, false);
+                    self.original_style = orig_style;
+                    self.disk_fingerprint = orig_fp;
+                }
+            }
+        }
+    }
+
+    pub fn read_only_reason(&self) -> Option<&'static str> {
+        if self.file_size > MAX_EDIT_BYTES {
+            Some("File exceeds 25 MiB editing limit (read-only fast mode).")
+        } else if self.had_invalid_utf8 {
+            Some("File contains invalid UTF-8 bytes (read-only to prevent data loss).")
+        } else if self.depth_capped {
+            Some("Nesting depth exceeds 512 levels (read-only to protect deep subtrees).")
+        } else if self.node_limit_hit {
+            Some("Node count exceeds 4,000,000 limit (read-only).")
+        } else {
+            None
+        }
+    }
+
+    pub fn has_syntax_errors(&self) -> bool {
+        self.diagnostics.iter().any(|d| d.severity == "error")
+    }
+
+    pub fn set_mode_and_reindex(&mut self, mode: DocMode) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        let text = std::mem::take(&mut self.text);
+        self.replace_text_and_reindex(text, false);
+    }
+
+    pub(crate) fn replace_text_and_reindex(&mut self, new_text: String, preserve_expanded: bool) {
+        let expanded_paths = if preserve_expanded && self.mode == DocMode::Json {
+            self.snapshot_expanded_paths(MAX_RESTORE_EXPANDED_PATHS)
+        } else {
+            HashSet::new()
+        };
+
+        self.text = new_text;
+        self.file_size = self.text.len() as u64;
+        self.has_bidi_controls = contains_bidi_control(&self.text);
+        self.nodes.clear();
+        self.visible.clear();
+        self.lines.clear();
+        self.diagnostics.clear();
+        self.depth_capped = false;
+        self.node_limit_hit = false;
+        self.max_depth_seen = 0;
+
+        match self.mode {
+            DocMode::Jsonl => self.index_jsonl(),
+            DocMode::Json => {
+                self.index_json();
+                if !expanded_paths.is_empty() && !self.nodes.is_empty() {
+                    self.restore_expanded_paths(&expanded_paths);
+                }
+            }
+        }
+    }
+
+    fn snapshot_expanded_paths(&self, cap: usize) -> HashSet<String> {
+        let mut out = HashSet::new();
+        if self.nodes.is_empty() {
+            return out;
+        }
+        let mut stack = vec![0u32];
+        while let Some(id) = stack.pop() {
+            let node = &self.nodes[id as usize];
+            if !node.kind.is_container() || !node.expanded {
+                continue;
+            }
+            if out.len() >= cap {
+                break;
+            }
+            out.insert(self.node_json_path(id as usize));
+            let mut cur = node.first_child;
+            while cur != NONE_NODE {
+                if self.nodes[cur as usize].expanded {
+                    stack.push(cur);
+                }
+                cur = self.nodes[cur as usize].next_sibling;
+            }
+        }
+        out
+    }
+
+    fn restore_expanded_paths(&mut self, paths: &HashSet<String>) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut changed = false;
+        let mut stack = vec![0u32];
+        while let Some(id) = stack.pop() {
+            let node_kind = self.nodes[id as usize].kind;
+            if !node_kind.is_container() {
+                continue;
+            }
+            let p = self.node_json_path(id as usize);
+            if paths.contains(&p) {
+                if !self.nodes[id as usize].expanded {
+                    self.nodes[id as usize].expanded = true;
+                    changed = true;
+                }
+                let mut cur = self.nodes[id as usize].first_child;
+                while cur != NONE_NODE {
+                    if self.nodes[cur as usize].kind.is_container() {
+                        stack.push(cur);
+                    }
+                    cur = self.nodes[cur as usize].next_sibling;
+                }
+            }
+        }
+        if changed {
+            self.rebuild_visible();
+        }
+    }
+
+    pub fn find_node_by_json_path(&self, path: &str) -> Option<u32> {
+        match self.mode {
+            DocMode::Jsonl => {
+                let idx_str = path.strip_prefix("$[")?.strip_suffix(']')?;
+                let idx = idx_str.parse::<usize>().ok()?;
+                (idx < self.lines.len()).then_some(idx as u32)
+            }
+            DocMode::Json => {
+                if self.nodes.is_empty() {
+                    return None;
+                }
+                let segs = parse_json_path_segments(path)?;
+                let mut cur = 0u32;
+                for seg in segs {
+                    let parent = &self.nodes[cur as usize];
+                    match seg {
+                        PathSegment::Index(target_idx) => {
+                            if parent.kind != NodeKind::Array {
+                                return None;
+                            }
+                            let mut child = parent.first_child;
+                            let mut found = None;
+                            while child != NONE_NODE {
+                                if self.nodes[child as usize].array_index == target_idx {
+                                    found = Some(child);
+                                    break;
+                                }
+                                child = self.nodes[child as usize].next_sibling;
+                            }
+                            cur = found?;
+                        }
+                        PathSegment::Key(ref target_key) => {
+                            if parent.kind != NodeKind::Object {
+                                return None;
+                            }
+                            let mut child = parent.first_child;
+                            let mut found = None;
+                            while child != NONE_NODE {
+                                if self
+                                    .node_key_unescaped(&self.nodes[child as usize])
+                                    .as_deref()
+                                    == Some(target_key.as_str())
+                                {
+                                    found = Some(child);
+                                    break;
+                                }
+                                child = self.nodes[child as usize].next_sibling;
+                            }
+                            cur = found?;
+                        }
+                    }
+                }
+                Some(cur)
+            }
+        }
+    }
+
+    pub(crate) fn node_key_unescaped_pub(&self, node: &JsonNode) -> Option<Cow<'_, str>> {
+        self.node_key_unescaped(node)
+    }
+
     pub fn summary(&self) -> DocumentSummary {
+        let ro_reason = self.read_only_reason();
+        let read_only = ro_reason.is_some();
         DocumentSummary {
             mode: self.mode,
             file_path: self
@@ -355,6 +633,14 @@ impl IndexedDocument {
             has_bidi_controls: self.has_bidi_controls,
             depth_capped: self.depth_capped,
             max_depth_seen: self.max_depth_seen,
+            read_only,
+            read_only_reason: ro_reason.map(str::to_string),
+            raw_editable: !read_only && self.text.len() <= MAX_RAW_TEXTAREA_BYTES,
+            has_syntax_errors: self.has_syntax_errors(),
+            is_untitled: self.path.is_none(),
+            dirty: false,
+            can_undo: false,
+            can_redo: false,
             diagnostics: self.diagnostics.clone(),
         }
     }
@@ -404,6 +690,7 @@ impl IndexedDocument {
         let parsed = parse_json_iterative(&self.text);
         self.nodes = parsed.nodes;
         self.depth_capped = parsed.depth_capped;
+        self.node_limit_hit = parsed.node_limit_hit;
         self.max_depth_seen = parsed.max_depth_seen;
         self.diagnostics.extend(parsed.diagnostics);
         if self.depth_capped {
@@ -597,6 +884,9 @@ impl IndexedDocument {
                         expanded: false,
                         is_opaque_capped: false,
                         has_bidi,
+                        parent_id: None,
+                        parent_kind: None,
+                        has_key: false,
                     });
                 }
                 out
@@ -639,6 +929,15 @@ impl IndexedDocument {
             _ => sanitize_preview(raw_val, MAX_PREVIEW_CHARS),
         };
 
+        let (parent_id, parent_kind) = if node.parent != NONE_NODE {
+            (
+                Some(node.parent),
+                self.nodes.get(node.parent as usize).map(|p| p.kind),
+            )
+        } else {
+            (None, None)
+        };
+
         ViewportRow {
             id: node.id,
             depth: node.depth,
@@ -650,6 +949,9 @@ impl IndexedDocument {
             expanded: node.expanded,
             is_opaque_capped: node.is_opaque_capped,
             has_bidi: key_has_bidi || val_has_bidi,
+            parent_id,
+            parent_kind,
+            has_key: node.has_key,
         }
     }
 
@@ -751,6 +1053,8 @@ impl IndexedDocument {
     }
 
     pub fn inspect_item(&self, id: u32, indent_size: usize) -> Option<NodeInspection> {
+        let read_only = self.read_only_reason().is_some();
+        let has_syntax_errors = self.has_syntax_errors();
         match self.mode {
             DocMode::Jsonl => {
                 let raw = self.line_slice(id as usize)?;
@@ -772,17 +1076,26 @@ impl IndexedDocument {
                 } else {
                     pretty_print_json_iterative(source, indent_size.clamp(2, 8))
                 };
+                let can_edit_value = !read_only && raw.len() <= MAX_INLINE_EDIT_BYTES;
+                let edit_value = can_edit_value.then(|| preview.clone());
                 Some(NodeInspection {
                     id,
                     kind,
                     kind_label: kind.label(),
                     key_display: format!("Line {id}"),
+                    raw_key: None,
+                    edit_value,
                     json_path: format!("$[{id}]"),
                     byte_size: raw.len() as u64,
                     child_count: parsed.nodes.first().map(|n| n.child_count).unwrap_or(0),
                     is_opaque_capped: parsed.depth_capped,
                     has_bidi,
                     truncated,
+                    can_rename: false,
+                    can_edit_value,
+                    can_add_child: !read_only,
+                    can_delete: !read_only,
+                    is_root: false,
                     preview,
                 })
             }
@@ -811,17 +1124,46 @@ impl IndexedDocument {
                     pretty_print_json_iterative(source, indent_size.clamp(2, 8))
                 };
                 let json_path = strip_bidi_controls(&self.node_json_path(id as usize));
+                let is_root = node.parent == NONE_NODE;
+                let editable = !read_only && !has_syntax_errors;
+                let can_rename = editable && node.has_key;
+                let is_scalar = matches!(
+                    node.kind,
+                    NodeKind::String | NodeKind::Number | NodeKind::Bool | NodeKind::Null
+                );
+                let can_edit_value = editable
+                    && !node.is_opaque_capped
+                    && is_scalar
+                    && raw_val.len() <= MAX_INLINE_EDIT_BYTES;
+                let edit_value = if can_edit_value {
+                    if node.kind == NodeKind::String {
+                        Some(decode_json_string_if_escaped(raw_val).into_owned())
+                    } else {
+                        Some(raw_val.to_string())
+                    }
+                } else {
+                    None
+                };
+                let can_add_child = editable && node.kind.is_container() && !node.is_opaque_capped;
+                let can_delete = editable && !is_root;
                 Some(NodeInspection {
                     id: node.id,
                     kind: node.kind,
                     kind_label: node.kind.label(),
                     key_display,
+                    raw_key: raw_key.map(Cow::into_owned),
+                    edit_value,
                     json_path,
                     byte_size: node.value_len,
                     child_count: node.child_count,
                     is_opaque_capped: node.is_opaque_capped,
                     has_bidi,
                     truncated,
+                    can_rename,
+                    can_edit_value,
+                    can_add_child,
+                    can_delete,
+                    is_root,
                     preview,
                 })
             }
@@ -1028,6 +1370,65 @@ fn is_jsonl_extension(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("jsonl") || e.eq_ignore_ascii_case("ndjson"))
 }
 
+pub fn is_jsonl_path(path: &Path) -> bool {
+    is_jsonl_extension(path)
+}
+
+fn parse_json_path_segments(path: &str) -> Option<Vec<PathSegment>> {
+    let rest = path.strip_prefix('$')?;
+    let mut segs = Vec::new();
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'.' => {
+                i += 1;
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'.' && bytes[i] != b'[' {
+                    i += 1;
+                }
+                if i == start {
+                    return None;
+                }
+                let key = rest.get(start..i)?;
+                segs.push(PathSegment::Key(key.to_string()));
+            }
+            b'[' => {
+                i += 1;
+                if i >= bytes.len() {
+                    return None;
+                }
+                if bytes[i] == b'"' {
+                    let (end, ok) = scan_json_string(bytes, i);
+                    if !ok {
+                        return None;
+                    }
+                    let raw_q = rest.get(i..end)?;
+                    let decoded: String = serde_json::from_str(raw_q).ok()?;
+                    if end >= bytes.len() || bytes[end] != b']' {
+                        return None;
+                    }
+                    segs.push(PathSegment::Key(decoded));
+                    i = end + 1;
+                } else {
+                    let start = i;
+                    while i < bytes.len() && bytes[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    if i == start || i >= bytes.len() || bytes[i] != b']' {
+                        return None;
+                    }
+                    let idx: u32 = rest.get(start..i)?.parse().ok()?;
+                    segs.push(PathSegment::Index(idx));
+                    i += 1;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(segs)
+}
+
 fn detect_line_ending(bytes: &[u8]) -> LineEndingKind {
     let mut crlf = 0usize;
     let mut lf = 0usize;
@@ -1231,11 +1632,12 @@ fn contains_ci_cancellable(
     }
 }
 
-struct ParseResult {
-    nodes: Vec<JsonNode>,
-    depth_capped: bool,
-    max_depth_seen: usize,
-    diagnostics: Vec<ParseDiagnostic>,
+pub(crate) struct ParseResult {
+    pub(crate) nodes: Vec<JsonNode>,
+    pub(crate) depth_capped: bool,
+    pub(crate) node_limit_hit: bool,
+    pub(crate) max_depth_seen: usize,
+    pub(crate) diagnostics: Vec<ParseDiagnostic>,
 }
 
 #[derive(Clone, Copy)]
@@ -1248,6 +1650,7 @@ enum ContainerKind {
 enum ExpectState {
     FirstOrEnd,
     KeyOrEnd,
+    KeyAfterComma,
     Colon,
     Value,
     CommaOrEnd,
@@ -1368,6 +1771,10 @@ fn scan_json_scalar(bytes: &[u8], start: usize) -> (usize, NodeKind, bool) {
     }
 }
 
+pub(crate) fn is_valid_json_number_pub(tok: &[u8]) -> bool {
+    is_valid_json_number(tok)
+}
+
 fn is_valid_json_number(tok: &[u8]) -> bool {
     if tok.is_empty() {
         return false;
@@ -1463,6 +1870,14 @@ fn push_diag(diags: &mut Vec<ParseDiagnostic>, bytes: &[u8], offset: usize, mess
     });
 }
 
+pub(crate) fn line_col_at_byte_pub(bytes: &[u8], offset: usize) -> (usize, usize) {
+    line_col_at_byte(bytes, offset)
+}
+
+pub(crate) fn parse_json_iterative_pub(input: &str) -> ParseResult {
+    parse_json_iterative(input)
+}
+
 fn parse_json_iterative(input: &str) -> ParseResult {
     let bytes = input.as_bytes();
     let mut nodes: Vec<JsonNode> = Vec::with_capacity((bytes.len() / 24).min(1_000_000));
@@ -1483,6 +1898,7 @@ fn parse_json_iterative(input: &str) -> ParseResult {
         return ParseResult {
             nodes,
             depth_capped,
+            node_limit_hit,
             max_depth_seen,
             diagnostics,
         };
@@ -1715,8 +2131,8 @@ fn parse_json_iterative(input: &str) -> ParseResult {
         };
 
         match (top.kind, top.state) {
-            (ContainerKind::Object, ExpectState::KeyOrEnd) => {
-                if bytes[i] == b'}' {
+            (ContainerKind::Object, ExpectState::KeyOrEnd | ExpectState::KeyAfterComma) => {
+                if bytes[i] == b'}' && matches!(top.state, ExpectState::KeyOrEnd) {
                     let nid = top.node_id as usize;
                     let start = nodes[nid].value_start as usize;
                     nodes[nid].value_len = (i + 1).saturating_sub(start) as u64;
@@ -1743,12 +2159,13 @@ fn parse_json_iterative(input: &str) -> ParseResult {
                     top.state = ExpectState::Colon;
                     i = end;
                 } else {
-                    push_diag(
-                        &mut diagnostics,
-                        bytes,
-                        i,
-                        "Expected object key string or '}'.".to_string(),
-                    );
+                    let msg = if matches!(top.state, ExpectState::KeyAfterComma) && bytes[i] == b'}'
+                    {
+                        "Trailing comma is not allowed in JSON objects."
+                    } else {
+                        "Expected object key string or '}'."
+                    };
+                    push_diag(&mut diagnostics, bytes, i, msg.to_string());
                     break;
                 }
             }
@@ -1788,7 +2205,7 @@ fn parse_json_iterative(input: &str) -> ParseResult {
                     i += 1;
                     match top.kind {
                         ContainerKind::Object => {
-                            top.state = ExpectState::KeyOrEnd;
+                            top.state = ExpectState::KeyAfterComma;
                         }
                         ContainerKind::Array => {
                             parse_value_now = true;
@@ -1851,9 +2268,40 @@ fn parse_json_iterative(input: &str) -> ParseResult {
     ParseResult {
         nodes,
         depth_capped,
+        node_limit_hit,
         max_depth_seen,
         diagnostics,
     }
+}
+
+/// Iterative JSON minifier with zero call-stack recursion.
+pub fn minify_json_iterative(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for ch in raw.chars() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            ' ' | '\t' | '\r' | '\n' => {}
+            '"' => {
+                in_string = true;
+                out.push('"');
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Iterative JSON pretty-printer with zero call-stack recursion.
@@ -2043,5 +2491,15 @@ mod tests {
         assert!(doc.depth_capped);
         assert!(doc.max_depth_seen >= 600);
         assert!(doc.nodes.iter().any(|n| n.is_opaque_capped));
+    }
+
+    #[test]
+    fn test_trailing_comma_rejected_in_objects_and_arrays() {
+        let obj = IndexedDocument::from_bytes(br#"{"a": 1,}"#, "tc_obj.json", false);
+        assert!(obj.has_syntax_errors());
+        let arr = IndexedDocument::from_bytes(br#"[1,]"#, "tc_arr.json", false);
+        assert!(arr.has_syntax_errors());
+        let empty = IndexedDocument::from_bytes(br#"{}"#, "ok_empty.json", false);
+        assert!(!empty.has_syntax_errors());
     }
 }

@@ -1,4 +1,4 @@
-use crate::config::AppConfig;
+use crate::config::{AppConfig, JsonFormatMode};
 use crate::{APP_META, APP_VERSION};
 use cael_core::themes::{self, ThemeInfo};
 use cael_core::util::{escape_html_text, strip_bidi_controls};
@@ -32,6 +32,8 @@ pub struct BootPayload {
     pub font_size: u32,
     pub zoom_percent: u32,
     pub indent_size: u32,
+    pub open_format: JsonFormatMode,
+    pub save_format: JsonFormatMode,
     pub themes: Vec<ThemeInfo>,
     pub recent_files: Vec<String>,
     pub is_registered: bool,
@@ -77,6 +79,8 @@ pub fn build_boot_payload(
         font_size: cfg.font_size,
         zoom_percent: cfg.zoom_percent,
         indent_size: cfg.indent_size,
+        open_format: cfg.open_format,
+        save_format: cfg.save_format,
         themes: themes_list,
         recent_files: safe_recent,
         is_registered,
@@ -165,6 +169,14 @@ pub fn render_shell_html(
     <button class="tb-btn" id="diagnostic-banner-close" type="button" aria-label="Dismiss notice">✕</button>
   </div>
 
+  <div id="conflict-banner" class="cj-banner cj-banner-conflict hidden" role="alert" aria-live="assertive">
+    <span id="conflict-banner-text" class="cj-banner-text">This file changed on disk.</span>
+    <div class="cj-banner-actions">
+      <button class="about-btn about-btn-primary" id="btn-conflict-reload" type="button">Reload from Disk</button>
+      <button class="about-btn" id="btn-conflict-keep" type="button">Keep My Edits</button>
+    </div>
+  </div>
+
   <div id="progress-bar-wrap" class="cj-progress-wrap hidden" aria-live="polite">
     <progress id="work-progress" aria-label="Indexing or searching"></progress>
     <span id="work-progress-label" class="cj-progress-label">Working…</span>
@@ -183,9 +195,10 @@ pub fn render_shell_html(
       <div id="empty-state" class="cj-empty-state">
         <img class="cj-empty-icon" src="/icon-128.png" alt="">
         <h1>CaelJSON</h1>
-        <p>Fast offline viewer &amp; inspector for JSON, JSONL, and NDJSON files.</p>
+        <p>Fast offline viewer &amp; editor for JSON, JSONL, and NDJSON files.</p>
         <div class="cj-empty-actions">
           <button class="about-btn about-btn-primary" id="btn-empty-open" type="button">Open File…</button>
+          <button class="about-btn" id="btn-empty-new" type="button">New File</button>
         </div>
         <div id="recent-files-wrap" class="cj-recent-wrap hidden">
           <h2>Recent Files</h2>
@@ -193,9 +206,11 @@ pub fn render_shell_html(
         </div>
       </div>
 
-      <div id="viewport" class="cj-viewport hidden" tabindex="0" role="treegrid" aria-label="JSON structure viewer">
-        <div id="viewport-spacer" class="cj-viewport-spacer">
-          <div id="viewport-rows" class="cj-viewport-rows"></div>
+      <div id="view-split" class="cj-view-split hidden">
+        <div id="viewport" class="cj-viewport" tabindex="0" role="treegrid" aria-label="JSON structure viewer">
+          <div id="viewport-spacer" class="cj-viewport-spacer">
+            <div id="viewport-rows" class="cj-viewport-rows"></div>
+          </div>
         </div>
       </div>
     </main>
@@ -225,6 +240,66 @@ pub fn render_shell_html(
           <button class="about-btn" id="btn-copy-value" type="button">Copy Value</button>
           <button class="about-btn" id="btn-copy-path" type="button">Copy JSONPath</button>
           <button class="about-btn" id="btn-copy-pretty" type="button">Copy Pretty JSON</button>
+        </div>
+        <div id="insp-edit-error" class="cj-edit-error hidden" role="alert" aria-live="polite"></div>
+        <div id="insp-edit-key-wrap" class="cj-edit-section hidden">
+          <label class="cj-field-label" for="insp-key-input">Rename Key</label>
+          <div class="cj-edit-row">
+            <input id="insp-key-input" class="cj-input cj-mono" type="text" autocomplete="off" spellcheck="false">
+            <button class="about-btn" id="btn-rename-key" type="button">Rename</button>
+          </div>
+        </div>
+        <div id="insp-edit-value-wrap" class="cj-edit-section hidden">
+          <div class="cj-edit-header-row">
+            <label class="cj-field-label" for="insp-type-select">Edit Value</label>
+            <select id="insp-type-select" class="cj-select" aria-label="Value type">
+              <option value="string">string</option>
+              <option value="number">number</option>
+              <option value="bool">boolean</option>
+              <option value="null">null</option>
+            </select>
+          </div>
+          <textarea id="insp-val-input" class="cj-val-textarea cj-mono" rows="3" spellcheck="false" aria-label="Value editor"></textarea>
+          <select id="insp-bool-select" class="cj-select hidden" aria-label="Boolean value">
+            <option value="true">true</option>
+            <option value="false">false</option>
+          </select>
+          <div class="cj-edit-row">
+            <button class="about-btn about-btn-primary" id="btn-apply-val" type="button">Apply</button>
+          </div>
+        </div>
+        <div id="insp-add-child-wrap" class="cj-edit-section hidden">
+          <div class="cj-field-label" id="insp-add-label">Add Child</div>
+          <input id="insp-add-key" class="cj-input cj-mono hidden" type="text" placeholder="Key name" autocomplete="off" spellcheck="false" aria-label="New child key">
+          <div class="cj-edit-row">
+            <select id="insp-add-type" class="cj-select" aria-label="New child type">
+              <option value="string">string</option>
+              <option value="number">number</option>
+              <option value="bool">boolean</option>
+              <option value="null">null</option>
+              <option value="object">object {{}}</option>
+              <option value="array">array []</option>
+            </select>
+            <input id="insp-add-val" class="cj-input cj-mono" type="text" placeholder="Value" autocomplete="off" spellcheck="false" aria-label="New child value">
+            <select id="insp-add-bool" class="cj-select hidden" aria-label="New child boolean">
+              <option value="true">true</option>
+              <option value="false">false</option>
+            </select>
+            <button class="about-btn" id="btn-add-child" type="button">Add</button>
+          </div>
+        </div>
+        <div id="insp-jsonl-actions" class="cj-edit-section hidden">
+          <div class="cj-field-label">JSONL Record</div>
+          <div class="cj-edit-row">
+            <input id="insp-jsonl-add-val" class="cj-input cj-mono" type="text" placeholder='{{"key": "value"}}' autocomplete="off" spellcheck="false" aria-label="New JSONL record">
+            <button class="about-btn" id="btn-jsonl-add-line" type="button">Add Line</button>
+          </div>
+          <div class="cj-edit-row">
+            <button class="about-btn cj-btn-danger" id="btn-jsonl-delete-line" type="button">Delete Line</button>
+          </div>
+        </div>
+        <div id="insp-node-danger-wrap" class="cj-edit-section hidden">
+          <button class="about-btn cj-btn-danger" id="btn-delete-node" type="button">Delete Node</button>
         </div>
         <div class="cj-field cj-field-grow">
           <div class="cj-field-label">Value Preview</div>

@@ -1,15 +1,152 @@
+use crate::editor::ScalarEditKind;
 use cael_shell::appearance::ThemeMode;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RawSyncAfter {
+    Save,
+    SaveAs,
+    Undo,
+    Redo,
+    Format,
+    Minify,
+    Close,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum IpcRequest {
+    NewDocument,
     OpenDialog,
     OpenPath {
         path: String,
     },
+    Save {
+        doc_version: u64,
+    },
+    SaveAs {
+        doc_version: u64,
+    },
+    MarkRawDirty {
+        doc_version: u64,
+    },
     Reload {
         doc_version: u64,
+    },
+    Undo {
+        doc_version: u64,
+        offset: usize,
+        limit: usize,
+    },
+    Redo {
+        doc_version: u64,
+        offset: usize,
+        limit: usize,
+    },
+    FormatDoc {
+        doc_version: u64,
+        offset: usize,
+        limit: usize,
+    },
+    MinifyDoc {
+        doc_version: u64,
+        offset: usize,
+        limit: usize,
+    },
+    EditNodeValue {
+        doc_version: u64,
+        node_id: u32,
+        kind: ScalarEditKind,
+        value: String,
+        offset: usize,
+        limit: usize,
+    },
+    RenameNodeKey {
+        doc_version: u64,
+        node_id: u32,
+        new_key: String,
+        offset: usize,
+        limit: usize,
+    },
+    AddNodeChild {
+        doc_version: u64,
+        parent_id: u32,
+        key: Option<String>,
+        kind: ScalarEditKind,
+        value: String,
+        offset: usize,
+        limit: usize,
+    },
+    DeleteNode {
+        doc_version: u64,
+        node_id: u32,
+        offset: usize,
+        limit: usize,
+    },
+    EditJsonlLine {
+        doc_version: u64,
+        line_idx: u32,
+        value: String,
+        offset: usize,
+        limit: usize,
+    },
+    AddJsonlLine {
+        doc_version: u64,
+        value: String,
+        offset: usize,
+        limit: usize,
+    },
+    InsertJsonlLineAfter {
+        doc_version: u64,
+        line_idx: u32,
+        value: String,
+        offset: usize,
+        limit: usize,
+    },
+    DeleteJsonlLine {
+        doc_version: u64,
+        line_idx: u32,
+        offset: usize,
+        limit: usize,
+    },
+    RequestRawText {
+        doc_version: u64,
+    },
+    RawSync {
+        doc_version: u64,
+        edit_seq: u64,
+        text: String,
+        apply: bool,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        after_op: Option<RawSyncAfter>,
+    },
+    RawSyncBegin {
+        doc_version: u64,
+        edit_seq: u64,
+        total_bytes: usize,
+        total_chunks: u32,
+    },
+    RawSyncChunk {
+        doc_version: u64,
+        edit_seq: u64,
+        chunk_idx: u32,
+        data: String,
+    },
+    RawSyncCommit {
+        doc_version: u64,
+        edit_seq: u64,
+        apply: bool,
+        offset: usize,
+        limit: usize,
+        #[serde(default)]
+        after_op: Option<RawSyncAfter>,
+    },
+    ResolveExternalConflict {
+        doc_version: u64,
+        choice: String,
     },
     GetSlice {
         doc_version: u64,
@@ -155,6 +292,90 @@ mod tests {
         assert!(matches!(
             parse_ipc_message(r#"{"action":"copy_file_path","doc_version":2}"#),
             Some(IpcRequest::CopyFilePath { doc_version: 2 })
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"new_document"}"#),
+            Some(IpcRequest::NewDocument)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"save","doc_version":4}"#),
+            Some(IpcRequest::Save { doc_version: 4 })
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"save_as","doc_version":4}"#),
+            Some(IpcRequest::SaveAs { doc_version: 4 })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"edit_node_value","doc_version":1,"node_id":2,"kind":"string","value":"hi","offset":0,"limit":180}"#
+            ),
+            Some(IpcRequest::EditNodeValue {
+                doc_version: 1,
+                node_id: 2,
+                kind: ScalarEditKind::String,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"rename_node_key","doc_version":1,"node_id":2,"new_key":"k","offset":0,"limit":180}"#
+            ),
+            Some(IpcRequest::RenameNodeKey { .. })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"add_node_child","doc_version":1,"parent_id":0,"key":"x","kind":"number","value":"5","offset":0,"limit":180}"#
+            ),
+            Some(IpcRequest::AddNodeChild { .. })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"delete_node","doc_version":1,"node_id":2,"offset":0,"limit":180}"#
+            ),
+            Some(IpcRequest::DeleteNode { .. })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"raw_sync","doc_version":1,"edit_seq":3,"text":"{}","apply":true,"offset":0,"limit":180,"after_op":"save"}"#
+            ),
+            Some(IpcRequest::RawSync {
+                after_op: Some(RawSyncAfter::Save),
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"raw_sync_begin","doc_version":1,"edit_seq":3,"total_bytes":100000,"total_chunks":2}"#
+            ),
+            Some(IpcRequest::RawSyncBegin { .. })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"raw_sync_chunk","doc_version":1,"edit_seq":3,"chunk_idx":0,"data":"{}"}"#
+            ),
+            Some(IpcRequest::RawSyncChunk { .. })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"raw_sync_commit","doc_version":1,"edit_seq":3,"apply":true,"offset":0,"limit":180}"#
+            ),
+            Some(IpcRequest::RawSyncCommit { .. })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"resolve_external_conflict","doc_version":1,"choice":"reload"}"#
+            ),
+            Some(IpcRequest::ResolveExternalConflict { doc_version: 1, .. })
+        ));
+        assert!(matches!(
+            parse_ipc_message(
+                r#"{"action":"insert_jsonl_line_after","doc_version":1,"line_idx":2,"value":"{\"x\":1}","offset":0,"limit":180}"#
+            ),
+            Some(IpcRequest::InsertJsonlLineAfter {
+                doc_version: 1,
+                line_idx: 2,
+                ..
+            })
         ));
     }
 }

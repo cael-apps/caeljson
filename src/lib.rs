@@ -1,4 +1,5 @@
 pub mod config;
+pub mod editor;
 pub mod engine;
 pub mod html;
 pub mod ipc;
@@ -12,7 +13,7 @@ pub const APP_META: AppMeta = AppMeta {
     repo_owner: "cael-apps",
     repo_slug: "caeljson",
     description:
-        "Fast, offline JSON, JSONL & NDJSON viewer, tree explorer, and JSONPath inspector.",
+        "Fast, offline JSON, JSONL & NDJSON viewer, editor, tree explorer, and JSONPath inspector.",
     prog_id: "CaelJSON.Document",
     file_type_name: "JSON Document",
     file_extensions: &[".json", ".jsonl", ".ndjson"],
