@@ -115,7 +115,8 @@ fn test_atomic_save_rejects_hostile_paths_and_symlinks() {
     assert!(normalize_save_as_path(Path::new("NUL"), Some(".json"), None).is_err());
 
     let dir = TempDir::new().expect("tempdir");
-    let real_file = dir.path().join("real.json");
+    let outside = TempDir::new().expect("outside tempdir");
+    let real_file = outside.path().join("real.json");
     std::fs::write(&real_file, b"{}").expect("write real");
     let link_path = dir.path().join("link.json");
 
@@ -127,14 +128,45 @@ fn test_atomic_save_rejects_hostile_paths_and_symlinks() {
     if link_created {
         let res = atomic_write_text(
             &link_path,
-            Some(dir.path()),
+            None,
             "{\"pwned\":true}",
             LineEnding::Lf,
             false,
             MAX_EDIT_BYTES,
         );
-        assert!(res.is_err(), "saving through a symlink must be rejected");
+        assert!(
+            res.is_err(),
+            "saving through a cross-directory symlink must be rejected"
+        );
         assert_eq!(std::fs::read(&real_file).unwrap(), b"{}");
+    }
+
+    // Also assert same-directory symlink rejection whenever the OS reports it as a symlink.
+    let local_file = dir.path().join("local.json");
+    std::fs::write(&local_file, b"{}").expect("write local");
+    let same_dir_link = dir.path().join("same_link.json");
+
+    #[cfg(unix)]
+    let same_created = std::os::unix::fs::symlink(&local_file, &same_dir_link).is_ok();
+    #[cfg(windows)]
+    let same_created = std::os::windows::fs::symlink_file(&local_file, &same_dir_link).is_ok();
+
+    if same_created
+        && std::fs::symlink_metadata(&same_dir_link).is_ok_and(|m| m.file_type().is_symlink())
+    {
+        let res = atomic_write_text(
+            &same_dir_link,
+            None,
+            "{\"pwned\":true}",
+            LineEnding::Lf,
+            false,
+            MAX_EDIT_BYTES,
+        );
+        assert!(
+            res.is_err(),
+            "saving through a same-directory symlink must be rejected"
+        );
+        assert_eq!(std::fs::read(&local_file).unwrap(), b"{}");
     }
 }
 
