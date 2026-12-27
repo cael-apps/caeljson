@@ -28,6 +28,7 @@ pub enum JsonFormatMode {
 pub struct AppConfig {
     pub theme_mode: ThemeMode,
     pub color_theme: String,
+    pub language: String,
     pub boost_contrast: bool,
     pub backdrop_blur: bool,
     pub match_titlebar_color: bool,
@@ -50,6 +51,7 @@ impl Default for AppConfig {
         Self {
             theme_mode: ThemeMode::System,
             color_theme: "default".to_string(),
+            language: "system".to_string(),
             boost_contrast: false,
             backdrop_blur: false,
             match_titlebar_color: true,
@@ -72,6 +74,7 @@ impl Default for AppConfig {
 impl ClampableConfig for AppConfig {
     fn clamp(&mut self) {
         self.color_theme = sanitize_theme_id(&self.color_theme);
+        self.language = cael_core::i18n::sanitize_config_language(&self.language);
         self.font_size = self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         self.zoom_percent = self.zoom_percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT);
         self.indent_size = self.indent_size.clamp(MIN_INDENT_SIZE, MAX_INDENT_SIZE);
@@ -190,5 +193,31 @@ mod tests {
         let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded.open_format, JsonFormatMode::Original);
         assert_eq!(decoded.save_format, JsonFormatMode::Minified);
+    }
+
+    #[test]
+    fn test_language_default_and_clamp() {
+        let mut cfg = AppConfig::default();
+        assert_eq!(cfg.language, "system");
+
+        cfg.language = "ar".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "ar");
+
+        cfg.language = "  en_gb ".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "en-GB");
+
+        cfg.language = "../../evil".to_string();
+        cfg.clamp();
+        assert_eq!(cfg.language, "system");
+
+        cfg.language = String::new();
+        cfg.clamp();
+        assert_eq!(cfg.language, "system");
+
+        let encoded = serde_json::json!({ "color_theme": "nord" }).to_string();
+        let decoded: AppConfig = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.language, "system");
     }
 }
