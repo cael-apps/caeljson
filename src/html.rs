@@ -1,5 +1,6 @@
 use crate::config::{AppConfig, JsonFormatMode};
 use crate::{APP_META, APP_VERSION};
+use cael_core::fonts::UserFontsPayload;
 use cael_core::i18n::{strip_unsafe_bidi_controls, I18nBootPayload, Localizer};
 use cael_core::themes::{self, ThemeInfo};
 use cael_core::util::{escape_html_text, strip_bidi_controls};
@@ -22,6 +23,8 @@ pub struct BootPayload {
     pub theme_mode: ThemeMode,
     pub effective_theme: &'static str,
     pub color_theme: String,
+    pub ui_font: String,
+    pub mono_font: String,
     pub boost_contrast: bool,
     pub backdrop_blur: bool,
     pub match_titlebar_color: bool,
@@ -41,12 +44,14 @@ pub struct BootPayload {
     pub is_windows: bool,
     pub initial_file_name: Option<String>,
     pub i18n: I18nBootPayload,
+    pub user_fonts: UserFontsPayload,
 }
 
 pub fn app_origin() -> String {
     custom_protocol_origin(APP_META.slug)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_boot_payload(
     cfg: &AppConfig,
     system_dark: bool,
@@ -55,6 +60,7 @@ pub fn build_boot_payload(
     initial_file_name: Option<&str>,
     localizer: &Localizer,
     i18n: I18nBootPayload,
+    user_fonts: &UserFontsPayload,
 ) -> BootPayload {
     let repo_url = APP_META.repo_url();
     let license_url = "https://opensource.org/license/mit".to_string();
@@ -72,6 +78,8 @@ pub fn build_boot_payload(
         theme_mode: cfg.theme_mode,
         effective_theme: effective_theme_str(cfg.theme_mode, system_dark),
         color_theme: cfg.color_theme.clone(),
+        ui_font: cfg.ui_font.clone(),
+        mono_font: cfg.mono_font.clone(),
         boost_contrast: cfg.boost_contrast,
         backdrop_blur: cfg.backdrop_blur,
         match_titlebar_color: cfg.match_titlebar_color,
@@ -91,6 +99,7 @@ pub fn build_boot_payload(
         is_windows: cfg!(target_os = "windows"),
         initial_file_name: initial_file_name.map(strip_bidi_controls),
         i18n,
+        user_fonts: user_fonts.clone(),
     }
 }
 
@@ -405,8 +414,17 @@ mod tests {
     fn test_shell_title_format_and_sanitization() {
         let cfg = AppConfig::default();
         let (loc, i18n) = load_runtime_i18n("en-US");
-        let boot_empty =
-            build_boot_payload(&cfg, false, Vec::new(), false, None, &loc, i18n.clone());
+        let empty_user_fonts = UserFontsPayload::default();
+        let boot_empty = build_boot_payload(
+            &cfg,
+            false,
+            Vec::new(),
+            false,
+            None,
+            &loc,
+            i18n.clone(),
+            &empty_user_fonts,
+        );
         let html_empty = render_shell_html(&cfg, &boot_empty, "", "", &loc);
         assert!(html_empty.contains("<title>CaelJSON</title>"));
         assert!(!html_empty.contains("CaelJson"));
@@ -420,6 +438,7 @@ mod tests {
             Some("data.json"),
             &loc,
             i18n.clone(),
+            &empty_user_fonts,
         );
         let html_file = render_shell_html(&cfg, &boot_file, "", "", &loc);
         assert!(html_file.contains("<title>CaelJSON - data.json</title>"));
@@ -432,6 +451,7 @@ mod tests {
             Some("a\u{2028}b\u{2029}c\r\n</title>.json"),
             &loc,
             i18n,
+            &empty_user_fonts,
         );
         let html_hostile = render_shell_html(&cfg, &boot_hostile, "", "", &loc);
         assert!(html_hostile.contains("<title>CaelJSON - abc&lt;/title&gt;.json</title>"));

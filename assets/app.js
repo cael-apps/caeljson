@@ -128,6 +128,10 @@
     contextMenuEl: null,
     contextMenuOutside: null,
     contextMenuKey: null,
+    systemFonts: null,
+    loadingSystemFonts: false,
+    userFonts: boot.user_fonts || { generation: 0, families: [], faces: [], warnings: [] },
+    activeFontPrefsApi: null,
   };
 
   function isDocDirty() {
@@ -2673,6 +2677,22 @@
       state.boot.font_size = payload.font_size;
       document.documentElement.style.setProperty("--viewer-font-size", `${payload.font_size}px`);
     }
+    if (typeof payload.ui_font === "string") {
+      state.boot.ui_font = payload.ui_font;
+    }
+    if (typeof payload.mono_font === "string") {
+      state.boot.mono_font = payload.mono_font;
+    }
+    if (window.CaelUI?.applyFontPreferences) {
+      window.CaelUI.applyFontPreferences({
+        uiFont: state.boot.ui_font,
+        monoFont: state.boot.mono_font,
+      });
+    }
+    state.activeFontPrefsApi?.updateLists({
+      uiFont: state.boot.ui_font,
+      monoFont: state.boot.mono_font,
+    });
     if (typeof payload.zoom_percent === "number") {
       state.boot.zoom_percent = payload.zoom_percent;
       applyZoomVars();
@@ -2905,6 +2925,23 @@
               "pref-indent-size",
             ),
           );
+
+          if (!state.systemFonts && !state.loadingSystemFonts) {
+            state.loadingSystemFonts = true;
+            postIpc("list_fonts", {});
+          }
+          state.activeFontPrefsApi = UI.buildFontPrefsSection({
+            uiFont: state.boot.ui_font || "default",
+            monoFont: state.boot.mono_font || "default",
+            systemFonts: state.systemFonts,
+            userFonts: state.userFonts,
+            loadingSystemFonts: state.loadingSystemFonts,
+            onUiFontChange: (value) => postIpc("set_pref", { key: "ui_font", value }),
+            onMonoFontChange: (value) => postIpc("set_pref", { key: "mono_font", value }),
+            onOpenFontsFolder: () => postIpc("open_fonts_folder", {}),
+            onReloadFonts: () => postIpc("reload_fonts", {}),
+          });
+          panel.appendChild(state.activeFontPrefsApi.element);
         },
       },
       UI.buildLanguagePrefsCategory({
@@ -3086,6 +3123,9 @@
       categories,
       activeTab,
       preserveFocus: preserveFocus === true,
+      onClose: () => {
+        state.activeFontPrefsApi = null;
+      },
     });
   }
 
@@ -3510,6 +3550,23 @@
 
   // Public backend -> frontend event sink
   window.CaelJsonApp = {
+    onFontsListed: (fonts) => {
+      if (!fonts || typeof fonts !== "object") return;
+      state.systemFonts = fonts;
+      state.loadingSystemFonts = false;
+      state.activeFontPrefsApi?.updateLists({
+        systemFonts: state.systemFonts,
+        loadingSystemFonts: false,
+      });
+    },
+    onUserFontsUpdated: (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      state.userFonts = payload;
+      window.CaelUI?.syncUserFontFaces(state.userFonts.faces);
+      state.activeFontPrefsApi?.updateLists({
+        userFonts: state.userFonts,
+      });
+    },
     onLoading: (fileName) => {
       setProgress(true, "indexing", fileName || "");
     },
@@ -4153,6 +4210,11 @@
     }
   }
 
+  window.CaelUI?.syncUserFontFaces(state.userFonts.faces);
+  window.CaelUI?.applyFontPreferences({
+    uiFont: state.boot.ui_font || "default",
+    monoFont: state.boot.mono_font || "default",
+  });
   applyZoomVars();
   syncInspectorVisibility();
   syncDocumentTitle();

@@ -221,6 +221,9 @@ pub enum IpcRequest {
     },
     RevealCurrentFile,
     OpenConfigFolder,
+    ListFonts,
+    ReloadFonts,
+    OpenFontsFolder,
     SetLanguage {
         language: String,
     },
@@ -405,5 +408,21 @@ mod tests {
             Some(IpcRequest::ExportLocaleTemplate { mode }) => assert_eq!(mode, "english"),
             other => panic!("expected ExportLocaleTemplate, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn test_parse_font_ipc_requests() {
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"list_fonts"}"#),
+            Some(IpcRequest::ListFonts)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"reload_fonts"}"#),
+            Some(IpcRequest::ReloadFonts)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"open_fonts_folder"}"#),
+            Some(IpcRequest::OpenFontsFolder)
+        ));
     }
 }

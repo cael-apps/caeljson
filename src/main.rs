@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+use cael_core::app_meta::AppMeta;
+use cael_core::fonts::{list_system_fonts, sanitize_font_pref, SystemFonts, UserFontStore};
 use cael_core::i18n::{sanitize_config_language, write_exported_locale_atomic, Localizer};
 use cael_core::single_instance;
 use cael_core::storage::{
@@ -21,6 +23,7 @@ use cael_core::windows_assoc;
 use cael_shell::appearance::{apply_window_appearance, effective_theme_str, ThemeMode};
 use cael_shell::config_store::{load_from, DebouncedConfigWriter};
 use cael_shell::dialog::{AppDialogSpec, PendingDialogGuard};
+use cael_shell::protocol::{build_asset_response, resolve_cael_asset};
 #[cfg(target_os = "windows")]
 use cael_shell::webview::build_webview2_browser_args;
 use cael_shell::webview::{
@@ -30,7 +33,6 @@ use cael_shell::webview::{
 use cael_shell::window::{
     build_zero_flash_window, toggle_always_on_top, window_hwnd, ZeroFlashWindowOptions,
 };
-use cael_ui::get_asset;
 use caeljson::config::{
     AppConfig, JsonFormatMode, MAX_FONT_SIZE, MAX_INDENT_SIZE, MAX_ZOOM_PERCENT, MIN_FONT_SIZE,
     MIN_INDENT_SIZE, MIN_ZOOM_PERCENT,
@@ -178,6 +180,7 @@ enum UserEvent {
         diagnostics: Vec<ParseDiagnostic>,
     },
     UpdateChecked(updater::UpdateCheckResult),
+    FontsListed(SystemFonts),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +203,7 @@ struct AppState {
     cfg_writer: DebouncedConfigWriter<AppConfig>,
     localizer: Localizer,
     shared_language: Arc<Mutex<String>>,
+    user_fonts: Arc<UserFontStore>,
     doc_version: u64,
     doc: Option<Arc<RwLock<IndexedDocument>>>,
     undo: Option<UndoHistory>,
@@ -327,6 +331,8 @@ struct ThemeUpdatePayload {
     effective_theme: &'static str,
     theme_mode: ThemeMode,
     color_theme: String,
+    ui_font: String,
+    mono_font: String,
     theme_css: String,
     boost_contrast: bool,
     backdrop_blur: bool,
@@ -1088,11 +1094,12 @@ fn handle_custom_protocol(
     path: &str,
     cfg_snapshot: &AppConfig,
     shared_language: &Arc<Mutex<String>>,
+    user_fonts: &UserFontStore,
     initial_name: Option<&str>,
 ) -> Response<Cow<'static, [u8]>> {
     let clean = path.split('?').next().unwrap_or("/");
-    if let Some(asset) = get_asset(clean) {
-        return build_response(StatusCode::OK, asset.mime, Cow::Borrowed(asset.bytes));
+    if let Some(asset) = resolve_cael_asset(clean, Some(user_fonts)) {
+        return build_asset_response(200, asset.mime, asset.bytes);
     }
     match clean {
         "/app.css" => build_response(
@@ -1117,6 +1124,7 @@ fn handle_custom_protocol(
             let sys_dark = windows_assoc::is_system_dark_mode();
             let themes_list = themes::list_themes(&APP_META);
             let is_reg = windows_assoc::is_registered(&APP_META);
+            let user_fonts_snap = user_fonts.snapshot();
             let boot = build_boot_payload(
                 &live_cfg,
                 sys_dark,
@@ -1125,6 +1133,7 @@ fn handle_custom_protocol(
                 initial_name,
                 &localizer,
                 i18n,
+                &user_fonts_snap,
             );
             let theme_css = themes::resolve_theme_css(&APP_META, &live_cfg.color_theme);
             let custom_css = themes::load_custom_css(&APP_META);
@@ -1216,6 +1225,8 @@ fn push_theme_update(state: &AppState, window: &Window, webview: &WebView) {
         effective_theme: effective_theme_str(state.cfg.theme_mode, sys_dark),
         theme_mode: state.cfg.theme_mode,
         color_theme: state.cfg.color_theme.clone(),
+        ui_font: state.cfg.ui_font.clone(),
+        mono_font: state.cfg.mono_font.clone(),
         theme_css,
         boost_contrast: state.cfg.boost_contrast,
         backdrop_blur: state.cfg.backdrop_blur,
@@ -1935,6 +1946,16 @@ fn handle_ipc(
                         state.cfg.font_size = (n as u32).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
                     }
                 }
+                "ui_font" => {
+                    if let Some(s) = value.as_str() {
+                        state.cfg.ui_font = sanitize_font_pref(s);
+                    }
+                }
+                "mono_font" => {
+                    if let Some(s) = value.as_str() {
+                        state.cfg.mono_font = sanitize_font_pref(s);
+                    }
+                }
                 "zoom_percent" => {
                     if let Some(n) = value.as_u64() {
                         state.cfg.zoom_percent =
@@ -2126,6 +2147,30 @@ fn handle_ipc(
                 .and_then(|()| windows_assoc::open_folder(&dir));
             if let Err(e) = open_res {
                 emit_toast(webview, &e);
+            }
+        }
+        IpcRequest::ListFonts => {
+            let p = proxy.clone();
+            let _ = std::thread::Builder::new()
+                .name("caeljson-fonts".to_string())
+                .spawn(move || {
+                    let fonts = list_system_fonts();
+                    let _ = p.send_event(UserEvent::FontsListed(fonts));
+                });
+        }
+        IpcRequest::ReloadFonts => {
+            let payload = state
+                .user_fonts
+                .reload(&APP_META.fonts_dir(), &AppMeta::shared_fonts_dir());
+            emit_json(webview, "onUserFontsUpdated", &payload);
+            emit_toast(webview, state.localizer.t("common.prefs.font.reloaded"));
+        }
+        IpcRequest::OpenFontsFolder => {
+            let dir = APP_META.fonts_dir();
+            let open_res = cael_core::util::ensure_safe_dir(&dir)
+                .and_then(|()| windows_assoc::open_folder(&dir));
+            if let Err(err) = open_res {
+                emit_toast(webview, &err);
             }
         }
         IpcRequest::SetLanguage { language } => {
@@ -2350,6 +2395,9 @@ fn main() {
     let (localizer, _initial_i18n_payload) = load_runtime_i18n(&cfg.language);
     let shared_language = Arc::new(Mutex::new(cfg.language.clone()));
     let proto_language = Arc::clone(&shared_language);
+    let user_fonts = Arc::new(UserFontStore::new());
+    user_fonts.reload(&APP_META.fonts_dir(), &AppMeta::shared_fonts_dir());
+    let proto_user_fonts = Arc::clone(&user_fonts);
     let initial_name = initial_file
         .as_deref()
         .and_then(Path::file_name)
@@ -2368,6 +2416,7 @@ fn main() {
                 req.uri().path(),
                 &cfg_for_proto,
                 &proto_language,
+                &proto_user_fonts,
                 initial_name.as_deref(),
             )
         })
@@ -2423,6 +2472,7 @@ fn main() {
         cfg_writer: DebouncedConfigWriter::new(cfg_path),
         localizer,
         shared_language,
+        user_fonts,
         doc_version: 0,
         doc: None,
         undo: None,
@@ -2653,6 +2703,9 @@ fn main() {
                     }
                     UserEvent::UpdateChecked(res) => {
                         emit_json(wv, "onUpdateResult", &res);
+                    }
+                    UserEvent::FontsListed(fonts) => {
+                        emit_json(wv, "onFontsListed", &fonts);
                     }
                 }
             }

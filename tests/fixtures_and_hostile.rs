@@ -130,6 +130,7 @@ fn test_fixture_hostile_script_breakout() {
 
     let cfg = AppConfig::default();
     let (loc, i18n) = load_runtime_i18n("en-US");
+    let empty_user_fonts = cael_core::fonts::UserFontsPayload::default();
     let boot = build_boot_payload(
         &cfg,
         true,
@@ -138,6 +139,7 @@ fn test_fixture_hostile_script_breakout() {
         Some(&raw_val),
         &loc,
         i18n,
+        &empty_user_fonts,
     );
     let html = render_shell_html(&cfg, &boot, "", "", &loc);
     let head = html.split("</head>").next().unwrap();
@@ -235,7 +237,17 @@ fn test_app_css_zero_hardcoded_hex_colors() {
 fn test_csp_nonce_generation_in_rendered_html() {
     let cfg = AppConfig::default();
     let (loc, i18n) = load_runtime_i18n("en-US");
-    let boot = build_boot_payload(&cfg, false, Vec::new(), false, None, &loc, i18n);
+    let empty_user_fonts = cael_core::fonts::UserFontsPayload::default();
+    let boot = build_boot_payload(
+        &cfg,
+        false,
+        Vec::new(),
+        false,
+        None,
+        &loc,
+        i18n,
+        &empty_user_fonts,
+    );
     let h1 = render_shell_html(&cfg, &boot, "", "", &loc);
     let h2 = render_shell_html(&cfg, &boot, "", "", &loc);
     assert!(h1.contains("script-src 'nonce-"));
@@ -254,7 +266,17 @@ fn test_arabic_rtl_shell_script_order_and_ltr_technical_panes() {
         ..Default::default()
     };
     let (loc, i18n) = load_runtime_i18n("ar");
-    let boot = build_boot_payload(&cfg, false, Vec::new(), false, None, &loc, i18n);
+    let empty_user_fonts = cael_core::fonts::UserFontsPayload::default();
+    let boot = build_boot_payload(
+        &cfg,
+        false,
+        Vec::new(),
+        false,
+        None,
+        &loc,
+        i18n,
+        &empty_user_fonts,
+    );
     let html = render_shell_html(&cfg, &boot, "", "", &loc);
 
     assert!(
@@ -346,7 +368,17 @@ fn test_hostile_dropin_escaped_in_boot_and_html() {
     );
 
     let cfg = AppConfig::default();
-    let boot = build_boot_payload(&cfg, false, Vec::new(), false, None, &loc, i18n);
+    let empty_user_fonts = cael_core::fonts::UserFontsPayload::default();
+    let boot = build_boot_payload(
+        &cfg,
+        false,
+        Vec::new(),
+        false,
+        None,
+        &loc,
+        i18n,
+        &empty_user_fonts,
+    );
     assert!(!contains_bidi_control(&boot.description));
 
     let html = render_shell_html(&cfg, &boot, "", "", &loc);
@@ -366,4 +398,25 @@ fn test_hostile_dropin_escaped_in_boot_and_html() {
     let head = html.split("</head>").next().unwrap();
     assert!(head.contains(r"\u003c/script\u003e"));
     assert!(html.contains("&lt;script&gt;alert(2)&lt;/script&gt;Insp"));
+}
+
+#[test]
+fn test_cael_protocol_serves_bundled_and_rejects_hostile_user_fonts() {
+    use cael_core::fonts::UserFontStore;
+    use cael_shell::protocol::resolve_cael_asset;
+
+    let store = UserFontStore::new();
+    let bundled = resolve_cael_asset(
+        "/cael/fonts/AtkinsonHyperlegibleNext-Variable.woff2",
+        Some(&store),
+    )
+    .expect("bundled Atkinson Next font should resolve");
+    assert_eq!(bundled.mime, "font/woff2");
+    assert!(bundled.bytes.starts_with(b"wOF2"));
+
+    assert!(resolve_cael_asset("/cael/user-fonts/../secret", Some(&store)).is_none());
+    assert!(resolve_cael_asset("/cael/user-fonts/UF-1-0", Some(&store)).is_none());
+    assert!(
+        resolve_cael_asset("/cael/user-fonts/uf-999-0-0000000000000000", Some(&store)).is_none()
+    );
 }
