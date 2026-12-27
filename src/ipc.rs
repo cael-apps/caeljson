@@ -221,6 +221,14 @@ pub enum IpcRequest {
     },
     RevealCurrentFile,
     OpenConfigFolder,
+    SetLanguage {
+        language: String,
+    },
+    ReloadLocales,
+    OpenLocalesFolder,
+    ExportLocaleTemplate {
+        mode: String,
+    },
     ClearRecentFiles,
     CloseWindow,
 }
@@ -377,5 +385,25 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn test_parse_i18n_ipc_requests() {
+        match parse_ipc_message(r#"{"action":"set_language","language":"ar"}"#) {
+            Some(IpcRequest::SetLanguage { language }) => assert_eq!(language, "ar"),
+            other => panic!("expected SetLanguage, got {other:?}"),
+        }
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"reload_locales"}"#),
+            Some(IpcRequest::ReloadLocales)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"open_locales_folder"}"#),
+            Some(IpcRequest::OpenLocalesFolder)
+        ));
+        match parse_ipc_message(r#"{"action":"export_locale_template","mode":"english"}"#) {
+            Some(IpcRequest::ExportLocaleTemplate { mode }) => assert_eq!(mode, "english"),
+            other => panic!("expected ExportLocaleTemplate, got {other:?}"),
+        }
     }
 }

@@ -3,6 +3,9 @@
     windows_subsystem = "windows"
 )]
 
+use cael_core::i18n::{
+    sanitize_config_language, write_exported_locale_atomic, I18nBootPayload, Localizer,
+};
 use cael_core::single_instance;
 use cael_core::storage::{
     atomic_write_text, detect_line_ending as detect_storage_line_ending, fingerprint_file,
@@ -11,7 +14,9 @@ use cael_core::storage::{
 use cael_core::themes;
 use cael_core::updater;
 use cael_core::util::{
-    canonical_local_regular_file, escape_js_string, paths_equal, strip_bidi_controls,
+    canonical_local_regular_file, escape_js_string, has_ntfs_ads_colon,
+    has_relative_symlink_component, is_symlink_or_reparse_path, is_unc_or_device_path_str,
+    paths_equal, strip_bidi_controls, symlink_targets_unc,
 };
 use cael_core::watcher::{is_self_save, FileWatcher};
 use cael_core::windows_assoc;
@@ -38,13 +43,14 @@ use caeljson::engine::{
     ParseDiagnostic, SearchResult, MAX_EDIT_BYTES, MAX_FILE_BYTES,
 };
 use caeljson::html::{app_origin, build_boot_payload, render_shell_html};
+use caeljson::i18n::{build_export_locale_json, load_runtime_i18n};
 use caeljson::ipc::{parse_ipc_message, CopyMode, IpcRequest, RawSyncAfter, MAX_IPC_BYTES};
 use caeljson::{APP_META, APP_VERSION};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
 use tao::window::Window;
@@ -58,19 +64,50 @@ const ICON_128_PNG: &[u8] = include_bytes!("../assets/icon-128.png");
 const APP_CSS: &str = include_str!("../assets/app.css");
 const APP_JS: &str = include_str!("../assets/app.js");
 
-const HELP_TEXT: &str = "\
-CaelJSON - Fast, offline JSON, JSONL & NDJSON viewer, tree explorer, and JSONPath inspector.
+fn ensure_safe_dir_with_base(base: Option<&Path>, dir: &Path) -> Result<(), String> {
+    let raw = dir.to_string_lossy();
+    if is_unc_or_device_path_str(&raw) || has_ntfs_ads_colon(dir) || symlink_targets_unc(dir) {
+        return Err("Invalid directory path".to_string());
+    }
+    if let Some(b) = base {
+        if has_relative_symlink_component(b, dir) {
+            return Err("Invalid directory path".to_string());
+        }
+    }
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            if is_symlink_or_reparse_path(dir, &meta) || !meta.file_type().is_dir() {
+                return Err("Invalid directory path".to_string());
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+            if symlink_targets_unc(dir) {
+                return Err("Invalid directory path".to_string());
+            }
+            if let Some(b) = base {
+                if has_relative_symlink_component(b, dir) {
+                    return Err("Invalid directory path".to_string());
+                }
+            }
+            let meta = std::fs::symlink_metadata(dir).map_err(|err| err.to_string())?;
+            if is_symlink_or_reparse_path(dir, &meta) || !meta.file_type().is_dir() {
+                return Err("Invalid directory path".to_string());
+            }
+            Ok(())
+        }
+        Err(e) => Err(e.to_string()),
+    }
+}
 
-USAGE:
-  caeljson [OPTIONS] [FILE]
-
-OPTIONS:
-  -h, --help         Show this help text and exit
-  -V, --version      Show version information and exit
-      --register     Register .json, .jsonl, and .ndjson file associations for current user
-      --unregister   Remove per-user file associations
-      --new-window   Open a new window instead of forwarding to an existing instance
-";
+fn ensure_safe_dir(dir: &Path) -> Result<(), String> {
+    // `APP_META.locales_dir()` is `<config_dir>/<publisher>/<app>/locales`; walk up three levels
+    // so every existing app-owned component (`Cael`/`cael`, `CaelJSON`/`caeljson`, `locales`)
+    // is checked without rejecting legitimate OS-level symlinks above `config_dir`.
+    let base = dir.parent().and_then(Path::parent).and_then(Path::parent);
+    ensure_safe_dir_with_base(base, dir)
+}
 
 enum CliCommand {
     Help,
@@ -163,6 +200,8 @@ enum PendingDialog {
 struct AppState {
     cfg: AppConfig,
     cfg_writer: DebouncedConfigWriter<AppConfig>,
+    localizer: Localizer,
+    shared_language: Arc<Mutex<String>>,
     doc_version: u64,
     doc: Option<Arc<RwLock<IndexedDocument>>>,
     undo: Option<UndoHistory>,
@@ -326,12 +365,13 @@ fn emit_toast(webview: &WebView, msg: &str) {
 
 fn emit_notice(
     webview: &WebView,
+    localizer: &Localizer,
     level: &'static str,
     title: &str,
     message: &str,
     detail: Option<String>,
 ) {
-    let spec = AppDialogSpec::notice(level, title, message, detail);
+    let spec = AppDialogSpec::notice_i18n(localizer, level, title, message, detail);
     emit_json(webview, "onDialog", &spec);
 }
 
@@ -525,7 +565,14 @@ fn save_current_document(
         )
     };
     if let Some(reason) = ro_reason {
-        emit_notice(webview, "warning", "Cannot Save (Read-Only)", reason, None);
+        emit_notice(
+            webview,
+            &state.localizer,
+            "warning",
+            state.localizer.t("caeljson.dialog.cannot_save_readonly"),
+            reason,
+            None,
+        );
         return false;
     }
 
@@ -539,10 +586,13 @@ fn save_current_document(
             (existing.clone(), existing.parent().map(Path::to_path_buf))
         } else {
             let Some(picked) = rfd::FileDialog::new()
-                .set_title("Save JSON or JSONL file")
+                .set_title(state.localizer.t("caeljson.dialog.save_title"))
                 .set_file_name(&file_name)
-                .add_filter("JSON / JSONL", &["json", "jsonl", "ndjson"])
-                .add_filter("All Files", &["*"])
+                .add_filter(
+                    state.localizer.t("caeljson.dialog.filter_json"),
+                    &["json", "jsonl", "ndjson"],
+                )
+                .add_filter(state.localizer.t("caeljson.dialog.filter_all"), &["*"])
                 .save_file()
             else {
                 return false;
@@ -550,17 +600,27 @@ fn save_current_document(
             match normalize_save_as_path(&picked, Some(default_ext), None) {
                 Ok(p) => (p, None),
                 Err(e) => {
-                    emit_notice(webview, "error", "Invalid Save Path", &e.to_string(), None);
+                    emit_notice(
+                        webview,
+                        &state.localizer,
+                        "error",
+                        state.localizer.t("caeljson.dialog.invalid_save_path"),
+                        &e.to_string(),
+                        None,
+                    );
                     return false;
                 }
             }
         }
     } else {
         let Some(picked) = rfd::FileDialog::new()
-            .set_title("Save As")
+            .set_title(state.localizer.t("caeljson.dialog.save_as_title"))
             .set_file_name(&file_name)
-            .add_filter("JSON / JSONL", &["json", "jsonl", "ndjson"])
-            .add_filter("All Files", &["*"])
+            .add_filter(
+                state.localizer.t("caeljson.dialog.filter_json"),
+                &["json", "jsonl", "ndjson"],
+            )
+            .add_filter(state.localizer.t("caeljson.dialog.filter_all"), &["*"])
             .save_file()
         else {
             return false;
@@ -568,7 +628,14 @@ fn save_current_document(
         match normalize_save_as_path(&picked, Some(default_ext), None) {
             Ok(p) => (p, None),
             Err(e) => {
-                emit_notice(webview, "error", "Invalid Save Path", &e.to_string(), None);
+                emit_notice(
+                    webview,
+                    &state.localizer,
+                    "error",
+                    state.localizer.t("caeljson.dialog.invalid_save_path"),
+                    &e.to_string(),
+                    None,
+                );
                 return false;
             }
         }
@@ -590,7 +657,14 @@ fn save_current_document(
     ) {
         Ok(res) => res,
         Err(e) => {
-            emit_notice(webview, "error", "Save Failed", &e.to_string(), None);
+            emit_notice(
+                webview,
+                &state.localizer,
+                "error",
+                state.localizer.t("caeljson.dialog.save_failed"),
+                &e.to_string(),
+                None,
+            );
             return false;
         }
     };
@@ -659,7 +733,12 @@ fn save_current_document(
             );
         }
     }
-    emit_toast(webview, &format!("Saved {saved_name}"));
+    emit_toast(
+        webview,
+        &state
+            .localizer
+            .t_fmt("caeljson.toast.saved", &[("name", saved_name.as_str())]),
+    );
     true
 }
 
@@ -686,7 +765,7 @@ fn guard_or_run(
         0,
         PendingDialog::UnsavedChanges(after),
     );
-    let spec = AppDialogSpec::unsaved_changes(id, &title, closing);
+    let spec = AppDialogSpec::unsaved_changes_i18n(&state.localizer, id, &title, closing);
     emit_json(webview, "onDialog", &spec);
     false
 }
@@ -705,9 +784,12 @@ fn execute_after_dirty(
         }
         AfterDirtyPrompt::OpenDialog => {
             let picked = rfd::FileDialog::new()
-                .set_title("Open JSON or JSONL file")
-                .add_filter("JSON / JSONL", &["json", "jsonl", "ndjson"])
-                .add_filter("All Files", &["*"])
+                .set_title(state.localizer.t("caeljson.dialog.open_title"))
+                .add_filter(
+                    state.localizer.t("caeljson.dialog.filter_json"),
+                    &["json", "jsonl", "ndjson"],
+                )
+                .add_filter(state.localizer.t("caeljson.dialog.filter_all"), &["*"])
                 .pick_file();
             if let Some(path) = picked {
                 start_open_file(path, state, proxy, webview);
@@ -865,13 +947,17 @@ fn perform_format_or_minify(
             let msg = if is_json_mode {
                 state.explicit_format_override = Some(target_mode);
                 match (minify, orig_style) {
-                    (false, OriginalJsonStyle::Minified) => "Already pretty (will save as Pretty)",
-                    (true, OriginalJsonStyle::Pretty) => "Already minified (will save as Minified)",
-                    (false, _) => "Already pretty",
-                    (true, _) => "Already minified",
+                    (false, OriginalJsonStyle::Minified) => {
+                        state.localizer.t("caeljson.toast.already_pretty_override")
+                    }
+                    (true, OriginalJsonStyle::Pretty) => state
+                        .localizer
+                        .t("caeljson.toast.already_minified_override"),
+                    (false, _) => state.localizer.t("caeljson.toast.already_pretty"),
+                    (true, _) => state.localizer.t("caeljson.toast.already_minified"),
                 }
             } else {
-                "Already compact"
+                state.localizer.t("caeljson.toast.already_compact")
             };
             emit_toast(webview, msg);
         }
@@ -1004,6 +1090,8 @@ fn handle_custom_protocol(
     path: &str,
     cfg_snapshot: &AppConfig,
     initial_name: Option<&str>,
+    localizer: &Localizer,
+    i18n: I18nBootPayload,
 ) -> Response<Cow<'static, [u8]>> {
     let clean = path.split('?').next().unwrap_or("/");
     if let Some(asset) = get_asset(clean) {
@@ -1025,11 +1113,18 @@ fn handle_custom_protocol(
             let sys_dark = windows_assoc::is_system_dark_mode();
             let themes_list = themes::list_themes(&APP_META);
             let is_reg = windows_assoc::is_registered(&APP_META);
-            let boot =
-                build_boot_payload(cfg_snapshot, sys_dark, themes_list, is_reg, initial_name);
+            let boot = build_boot_payload(
+                cfg_snapshot,
+                sys_dark,
+                themes_list,
+                is_reg,
+                initial_name,
+                localizer,
+                i18n,
+            );
             let theme_css = themes::resolve_theme_css(&APP_META, &cfg_snapshot.color_theme);
             let custom_css = themes::load_custom_css(&APP_META);
-            let html = render_shell_html(cfg_snapshot, &boot, &theme_css, &custom_css);
+            let html = render_shell_html(cfg_snapshot, &boot, &theme_css, &custom_css, localizer);
             build_response(
                 StatusCode::OK,
                 "text/html; charset=utf-8",
@@ -1418,7 +1513,7 @@ fn handle_ipc(
             } else {
                 emit_toast(
                     webview,
-                    "Raw editor unavailable for read-only or files over 2 MiB.",
+                    state.localizer.t("caeljson.editor.raw_unavailable_toast"),
                 );
             }
         }
@@ -1744,11 +1839,15 @@ fn handle_ipc(
                 return false;
             };
             let (label, text) = match mode {
-                CopyMode::Value => ("Value", doc.format_node_value(item_id as usize, false)),
+                CopyMode::Value => (
+                    state.localizer.t("caeljson.toast.label_value"),
+                    doc.format_node_value(item_id as usize, false),
+                ),
                 CopyMode::JsonPath => ("JSONPath", Some(doc.node_json_path(item_id as usize))),
-                CopyMode::PrettyJson => {
-                    ("Pretty JSON", doc.format_node_value(item_id as usize, true))
-                }
+                CopyMode::PrettyJson => (
+                    state.localizer.t("caeljson.toast.label_pretty_json"),
+                    doc.format_node_value(item_id as usize, true),
+                ),
             };
             if let Some(t) = text {
                 let payload = serde_json::json!({ "label": label, "text": t });
@@ -1765,7 +1864,7 @@ fn handle_ipc(
                 .and_then(|d| d.read().ok().and_then(|g| g.path.clone()));
             if let Some(p) = current_path {
                 let payload = serde_json::json!({
-                    "label": "File path",
+                    "label": state.localizer.t("caeljson.toast.label_file_path"),
                     "text": p.to_string_lossy().to_string(),
                 });
                 emit_json(webview, "onClipboardText", &payload);
@@ -1894,17 +1993,37 @@ fn handle_ipc(
         }
         IpcRequest::RegisterAssoc => match windows_assoc::register(&APP_META) {
             Ok(()) => {
-                emit_toast(webview, "Registered per-user file associations.");
+                emit_toast(
+                    webview,
+                    state.localizer.t("caeljson.toast.assoc_registered"),
+                );
                 push_theme_update(state, window, webview);
             }
-            Err(e) => emit_notice(webview, "error", "Registration Failed", &e, None),
+            Err(e) => emit_notice(
+                webview,
+                &state.localizer,
+                "error",
+                state.localizer.t("caeljson.dialog.reg_failed"),
+                &e,
+                None,
+            ),
         },
         IpcRequest::UnregisterAssoc => match windows_assoc::unregister(&APP_META) {
             Ok(()) => {
-                emit_toast(webview, "Removed per-user file associations.");
+                emit_toast(
+                    webview,
+                    state.localizer.t("caeljson.toast.assoc_unregistered"),
+                );
                 push_theme_update(state, window, webview);
             }
-            Err(e) => emit_notice(webview, "error", "Unregister Failed", &e, None),
+            Err(e) => emit_notice(
+                webview,
+                &state.localizer,
+                "error",
+                state.localizer.t("caeljson.dialog.unreg_failed"),
+                &e,
+                None,
+            ),
         },
         IpcRequest::OpenExternal { url } => {
             let trimmed = url.trim();
@@ -1918,9 +2037,10 @@ fn handle_ipc(
             {
                 emit_notice(
                     webview,
+                    &state.localizer,
                     "warning",
-                    "External Link Blocked",
-                    "Refused unsafe external URL.",
+                    state.localizer.t("caeljson.dialog.ext_link_blocked"),
+                    state.localizer.t("caeljson.dialog.ext_link_refused"),
                     None,
                 );
                 return false;
@@ -1932,7 +2052,7 @@ fn handle_ipc(
                 0,
                 PendingDialog::OpenExternal(trimmed.to_string()),
             );
-            let spec = AppDialogSpec::confirm_external_link(id, trimmed);
+            let spec = AppDialogSpec::confirm_external_link_i18n(&state.localizer, id, trimmed);
             emit_json(webview, "onDialog", &spec);
         }
         IpcRequest::DialogResponse { id, choice } => {
@@ -1944,7 +2064,14 @@ fn handle_ipc(
                     PendingDialog::OpenExternal(url) => {
                         if choice == "open" {
                             if let Err(e) = windows_assoc::open_external_url(&url) {
-                                emit_notice(webview, "warning", "External Link Blocked", &e, None);
+                                emit_notice(
+                                    webview,
+                                    &state.localizer,
+                                    "warning",
+                                    state.localizer.t("caeljson.dialog.ext_link_blocked"),
+                                    &e,
+                                    None,
+                                );
                             }
                         }
                     }
@@ -1983,26 +2110,94 @@ fn handle_ipc(
                         }
                     }
                     Err(_) => {
-                        emit_toast(
-                            webview,
-                            "Unable to reveal file: path is unavailable or blocked.",
-                        );
+                        emit_toast(webview, state.localizer.t("caeljson.toast.reveal_failed"));
                     }
                 }
             }
         }
         IpcRequest::OpenConfigFolder => {
             let dir = APP_META.config_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            if let Err(e) = windows_assoc::open_folder(&dir) {
+            let base = dir.parent().and_then(Path::parent);
+            let open_res = ensure_safe_dir_with_base(base, &dir)
+                .and_then(|()| windows_assoc::open_folder(&dir));
+            if let Err(e) = open_res {
                 emit_toast(webview, &e);
+            }
+        }
+        IpcRequest::SetLanguage { language } => {
+            let next_lang = sanitize_config_language(&language);
+            state.cfg.language = next_lang.clone();
+            if let Ok(mut guard) = state.shared_language.lock() {
+                *guard = next_lang;
+            }
+            save_cfg(state);
+            let (new_localizer, i18n_payload) = load_runtime_i18n(&state.cfg.language);
+            let lang_label = i18n_payload
+                .available_locales
+                .iter()
+                .find(|s| s.code == i18n_payload.active_locale)
+                .map(|s| s.native_name.clone())
+                .unwrap_or_else(|| i18n_payload.active_locale.clone());
+            state.localizer = new_localizer;
+            emit_json(webview, "onI18nUpdated", &i18n_payload);
+            emit_toast(
+                webview,
+                &state.localizer.t_fmt(
+                    "common.prefs.language.changed",
+                    &[("language", lang_label.as_str())],
+                ),
+            );
+        }
+        IpcRequest::ReloadLocales => {
+            let (new_localizer, i18n_payload) = load_runtime_i18n(&state.cfg.language);
+            state.localizer = new_localizer;
+            emit_json(webview, "onI18nUpdated", &i18n_payload);
+            emit_toast(webview, state.localizer.t("common.prefs.language.reloaded"));
+        }
+        IpcRequest::OpenLocalesFolder => {
+            let dir = APP_META.locales_dir();
+            let open_res = ensure_safe_dir(&dir).and_then(|()| windows_assoc::open_folder(&dir));
+            if let Err(err) = open_res {
+                emit_toast(webview, &err);
+            }
+        }
+        IpcRequest::ExportLocaleTemplate { mode } => {
+            match build_export_locale_json(&mode, &state.cfg.language) {
+                Ok((default_name, json)) => {
+                    let dir = APP_META.locales_dir();
+                    let mut dialog = rfd::FileDialog::new()
+                        .add_filter("JSON", &["json"])
+                        .set_file_name(&default_name);
+                    if ensure_safe_dir(&dir).is_ok() {
+                        dialog = dialog.set_directory(&dir);
+                    }
+                    if let Some(target) = dialog.save_file() {
+                        match write_exported_locale_atomic(&target, &json) {
+                            Ok(()) => {
+                                let saved = strip_bidi_controls(&target.to_string_lossy());
+                                emit_toast(
+                                    webview,
+                                    &state
+                                        .localizer
+                                        .t_fmt("caeljson.toast.saved", &[("name", saved.as_str())]),
+                                );
+                            }
+                            Err(err) => {
+                                emit_toast(webview, &err.to_string());
+                            }
+                        }
+                    }
+                }
+                Err(err) => {
+                    emit_toast(webview, &err);
+                }
             }
         }
         IpcRequest::ClearRecentFiles => {
             state.cfg.recent_files.clear();
             save_cfg(state);
             emit_json(webview, "onRecentFiles", &state.cfg.recent_files);
-            emit_toast(webview, "Cleared recent files.");
+            emit_toast(webview, state.localizer.t("caeljson.toast.cleared_recent"));
         }
         IpcRequest::CloseWindow => {
             return guard_or_run(AfterDirtyPrompt::CloseWindow, state, window, webview, proxy);
@@ -2034,7 +2229,18 @@ fn capture_window_geometry(window: &Window, state: &mut AppState) {
 fn main() {
     let (new_window, initial_file) = match parse_cli() {
         CliCommand::Help => {
-            println!("{HELP_TEXT}");
+            let (loc, _) = load_runtime_i18n("system");
+            println!(
+                "{}",
+                loc.t_fmt(
+                    "caeljson.cli.help",
+                    &[
+                        ("app", APP_META.display_name),
+                        ("description", loc.t("caeljson.app.description")),
+                        ("slug", APP_META.slug),
+                    ],
+                )
+            );
             return;
         }
         CliCommand::Version => {
@@ -2043,14 +2249,22 @@ fn main() {
         }
         CliCommand::Register => {
             if let Err(e) = windows_assoc::register(&APP_META) {
-                eprintln!("Failed to register file associations: {e}");
+                let (loc, _) = load_runtime_i18n("system");
+                eprintln!(
+                    "{}",
+                    loc.t_fmt("caeljson.cli.register_failed", &[("error", e.as_str())])
+                );
                 std::process::exit(1);
             }
             return;
         }
         CliCommand::Unregister => {
             if let Err(e) = windows_assoc::unregister(&APP_META) {
-                eprintln!("Failed to unregister file associations: {e}");
+                let (loc, _) = load_runtime_i18n("system");
+                eprintln!(
+                    "{}",
+                    loc.t_fmt("caeljson.cli.unregister_failed", &[("error", e.as_str())])
+                );
                 std::process::exit(1);
             }
             return;
@@ -2120,6 +2334,9 @@ fn main() {
     let ipc_origin_exact = origin.clone();
 
     let cfg_for_proto = cfg.clone();
+    let (localizer, _initial_i18n_payload) = load_runtime_i18n(&cfg.language);
+    let shared_language = Arc::new(Mutex::new(cfg.language.clone()));
+    let proto_language = Arc::clone(&shared_language);
     let initial_name = initial_file
         .as_deref()
         .and_then(Path::file_name)
@@ -2134,7 +2351,20 @@ fn main() {
         .with_devtools(launch_opts.devtools)
         .with_incognito(launch_opts.ephemeral)
         .with_custom_protocol(APP_META.slug.to_string(), move |_id, req| {
-            handle_custom_protocol(req.uri().path(), &cfg_for_proto, initial_name.as_deref())
+            let current_lang = proto_language
+                .lock()
+                .map(|g| g.clone())
+                .unwrap_or_else(|_| cfg_for_proto.language.clone());
+            let (proto_loc, proto_i18n) = load_runtime_i18n(&current_lang);
+            let mut live_cfg = cfg_for_proto.clone();
+            live_cfg.language = current_lang;
+            handle_custom_protocol(
+                req.uri().path(),
+                &live_cfg,
+                initial_name.as_deref(),
+                &proto_loc,
+                proto_i18n,
+            )
         })
         .with_navigation_handler(move |uri| uri.starts_with(&nav_prefix))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
@@ -2186,6 +2416,8 @@ fn main() {
     let mut state = AppState {
         cfg: cfg.clone(),
         cfg_writer: DebouncedConfigWriter::new(cfg_path),
+        localizer,
+        shared_language,
         doc_version: 0,
         doc: None,
         undo: None,
@@ -2293,7 +2525,7 @@ fn main() {
                         emit_json(wv, "onDocumentLoaded", &payload);
                         if state.auto_reload_toast_pending {
                             state.auto_reload_toast_pending = false;
-                            emit_toast(wv, "Reloaded from disk");
+                            emit_toast(wv, state.localizer.t("caeljson.toast.reloaded_disk"));
                         }
                     }
                     UserEvent::FileChangedOnDisk(path) => {
@@ -2396,7 +2628,7 @@ fn main() {
                         let _ = wv.evaluate_script(&format!(
                             "window.CaelJsonApp&&window.CaelJsonApp.onLoadError(\"{safe}\");"
                         ));
-                        emit_notice(wv, "error", headline, &detail, None);
+                        emit_notice(wv, &state.localizer, "error", headline, &detail, None);
                     }
                     UserEvent::SearchDone {
                         doc_version,
@@ -2428,4 +2660,107 @@ fn main() {
             _ => {}
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn try_create_dir_symlink(target: &Path, link: &Path) -> bool {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+
+    #[cfg(windows)]
+    fn try_create_dir_symlink(target: &Path, link: &Path) -> bool {
+        match std::os::windows::fs::symlink_dir(target, link) {
+            Ok(()) => true,
+            Err(err) if err.raw_os_error() == Some(1314) => {
+                eprintln!("Skipping symlink test on Windows without symlink privilege: {err}");
+                false
+            }
+            Err(err) => {
+                eprintln!("Skipping symlink test on Windows: {err}");
+                false
+            }
+        }
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_unc_and_device_paths() {
+        for bad in [
+            r"\\server\share\Cael\CaelJSON\locales",
+            r"\\?\UNC\server\share\Cael\CaelJSON\locales",
+            r"//server/share/Cael/CaelJSON/locales",
+            r"\\.\pipe\caeljson",
+        ] {
+            let p = Path::new(bad);
+            assert!(
+                ensure_safe_dir(p).is_err(),
+                "expected UNC/device rejection for {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_ntfs_ads_colon() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ads = tmp
+            .path()
+            .join("Cael")
+            .join("CaelJSON")
+            .join("locales:stream");
+        assert!(ensure_safe_dir(&ads).is_err());
+        assert!(ensure_safe_dir(Path::new(r"C:\safe\Cael\CaelJSON\locales:ads")).is_err());
+    }
+
+    #[test]
+    fn ensure_safe_dir_creates_and_accepts_regular_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let target = tmp.path().join("Cael").join("CaelJSON").join("locales");
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &target).is_ok());
+        assert!(target.is_dir());
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &target).is_ok());
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_regular_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let app_dir = tmp.path().join("Cael").join("CaelJSON");
+        std::fs::create_dir_all(&app_dir).expect("create app dir");
+        let file_path = app_dir.join("locales");
+        std::fs::write(&file_path, b"not a directory").expect("write file");
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &file_path).is_err());
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_symlink_in_app_owned_tail() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let real_dir = tmp.path().join("outside");
+        std::fs::create_dir_all(&real_dir).expect("create real dir");
+        let pub_link = tmp.path().join("Cael");
+        if !try_create_dir_symlink(&real_dir, &pub_link) {
+            return;
+        }
+        let target = pub_link.join("CaelJSON").join("locales");
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &target).is_err());
+        assert!(
+            !real_dir.join("CaelJSON").exists(),
+            "create_dir_all must not follow a symlinked publisher dir"
+        );
+    }
+
+    #[test]
+    fn ensure_safe_dir_rejects_symlink_leaf() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let real_dir = tmp.path().join("real_locales");
+        std::fs::create_dir_all(&real_dir).expect("create real dir");
+        let app_dir = tmp.path().join("Cael").join("CaelJSON");
+        std::fs::create_dir_all(&app_dir).expect("create app dir");
+        let leaf_link = app_dir.join("locales");
+        if !try_create_dir_symlink(&real_dir, &leaf_link) {
+            return;
+        }
+        assert!(ensure_safe_dir_with_base(Some(tmp.path()), &leaf_link).is_err());
+    }
 }

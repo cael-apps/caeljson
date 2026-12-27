@@ -277,6 +277,7 @@
     "caeljson.toast.copy_failed": "コピーに失敗しました",
     "caeljson.toast.label_value": "値",
     "caeljson.toast.label_file_path": "ファイルパス",
+    "caeljson.toast.label_pretty_json": "整形済み JSON",
     "caeljson.toast.already_pretty_override": "既に整形済みです (整形形式で保存されます)",
     "caeljson.toast.already_minified_override": "既に圧縮済みです (圧縮形式で保存されます)",
     "caeljson.toast.already_pretty": "既に整形済みです",

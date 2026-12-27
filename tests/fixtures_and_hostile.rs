@@ -1,9 +1,16 @@
+use cael_core::i18n::{
+    build_boot_payload as build_i18n_boot_payload, build_localizer, parse_and_sanitize_catalog,
+    BUILTIN_COMMON_LOCALES,
+};
 use cael_core::themes;
 use cael_core::util::contains_bidi_control;
 use cael_shell::csp::generate_nonce;
 use caeljson::config::AppConfig;
 use caeljson::engine::{DocMode, IndexedDocument, LineEndingKind};
 use caeljson::html::{build_boot_payload, render_shell_html};
+use caeljson::i18n::{load_runtime_i18n, BUILTIN_APP_LOCALES};
+use caeljson::APP_META;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 
@@ -122,14 +129,17 @@ fn test_fixture_hostile_script_breakout() {
     assert!(raw_val.contains("</script>"));
 
     let cfg = AppConfig::default();
+    let (loc, i18n) = load_runtime_i18n("en-US");
     let boot = build_boot_payload(
         &cfg,
         true,
         themes::list_themes_with_dir(path.parent().unwrap()),
         false,
         Some(&raw_val),
+        &loc,
+        i18n,
     );
-    let html = render_shell_html(&cfg, &boot, "", "");
+    let html = render_shell_html(&cfg, &boot, "", "", &loc);
     let head = html.split("</head>").next().unwrap();
     assert!(!head.contains("</script><script>alert(1)</script>"));
     assert!(!head.contains("</style><img"));
@@ -224,9 +234,10 @@ fn test_app_css_zero_hardcoded_hex_colors() {
 #[test]
 fn test_csp_nonce_generation_in_rendered_html() {
     let cfg = AppConfig::default();
-    let boot = build_boot_payload(&cfg, false, Vec::new(), false, None);
-    let h1 = render_shell_html(&cfg, &boot, "", "");
-    let h2 = render_shell_html(&cfg, &boot, "", "");
+    let (loc, i18n) = load_runtime_i18n("en-US");
+    let boot = build_boot_payload(&cfg, false, Vec::new(), false, None, &loc, i18n);
+    let h1 = render_shell_html(&cfg, &boot, "", "", &loc);
+    let h2 = render_shell_html(&cfg, &boot, "", "", &loc);
     assert!(h1.contains("script-src 'nonce-"));
     assert!(h1.contains("default-src 'none';"));
     assert_ne!(h1, h2, "each render must use a fresh 128-bit CSP nonce");
@@ -234,4 +245,125 @@ fn test_csp_nonce_generation_in_rendered_html() {
     let n2 = generate_nonce();
     assert_ne!(n1, n2);
     assert!(n1.len() >= 20);
+}
+
+#[test]
+fn test_arabic_rtl_shell_script_order_and_ltr_technical_panes() {
+    let cfg = AppConfig {
+        language: "ar".to_string(),
+        ..Default::default()
+    };
+    let (loc, i18n) = load_runtime_i18n("ar");
+    let boot = build_boot_payload(&cfg, false, Vec::new(), false, None, &loc, i18n);
+    let html = render_shell_html(&cfg, &boot, "", "", &loc);
+
+    assert!(
+        html.contains(r#"<html lang="ar" dir="rtl""#),
+        "expected Arabic RTL root attrs"
+    );
+    let i18n_pos = html
+        .find(r#"src="/cael/i18n.js""#)
+        .expect("missing /cael/i18n.js script tag");
+    let chrome_pos = html
+        .find(r#"src="/cael/chrome.js""#)
+        .expect("missing /cael/chrome.js script tag");
+    assert!(
+        i18n_pos < chrome_pos,
+        "/cael/i18n.js must load before /cael/chrome.js"
+    );
+
+    for id in [
+        "view-split",
+        "viewport",
+        "insp-key",
+        "insp-path",
+        "insp-preview",
+        "insp-key-input",
+        "insp-val-input",
+        "insp-add-key",
+        "insp-add-val",
+        "insp-jsonl-add-val",
+    ] {
+        let marker = format!(r#"id="{id}""#);
+        let pos = html.find(&marker).unwrap_or_else(|| panic!("missing {id}"));
+        let tag_end = html[pos..].find('>').unwrap() + pos;
+        let tag = &html[pos..=tag_end];
+        assert!(
+            tag.contains(r#"dir="ltr""#),
+            "expected dir=\"ltr\" on #{id}, got tag: {tag}"
+        );
+    }
+
+    assert!(html.contains(r#"data-i18n="caeljson.inspector.title""#));
+    assert!(html.contains(r#"data-i18n-aria-label="caeljson.a11y.toolbar""#));
+    assert!(html.contains(r#"data-i18n-placeholder="caeljson.find.placeholder""#));
+    assert!(html.contains(r#"data-i18n-title="caeljson.find.prev_title""#));
+}
+
+#[test]
+fn test_hostile_dropin_escaped_in_boot_and_html() {
+    let hostile_json = serde_json::json!({
+        "_meta": {
+            "code": "ar",
+            "name": "Hostile</script><script>alert(1)</script>\u{202E}",
+            "nativeName": "Test\u{2066}Native\u{2069}",
+            "dir": "rtl",
+            "fallback": "en-US"
+        },
+        "strings": {
+            "caeljson.app.description": "Desc</script><img src=x onerror=alert(1)>\u{202E}",
+            "caeljson.inspector.title": "<script>alert(2)</script>\u{202E}Insp",
+            "caeljson.find.placeholder": "\" onmouseover=\"alert(3)\u{2066}",
+            "caeljson.a11y.toolbar": "<svg onload=alert(4)>\u{202D}Bar",
+            "caeljson.a11y.skip_to_viewer": "<b>Skip</b>\u{202E}",
+            "common.a11y.context_menu": "<script>ctx()</script>\u{202E}",
+            "common.a11y.command_palette": "<script>pal()</script>\u{202E}"
+        }
+    });
+    let cat = parse_and_sanitize_catalog(hostile_json.to_string().as_bytes(), "ar")
+        .expect("parse hostile drop-in");
+    let mut app_dropins = BTreeMap::new();
+    app_dropins.insert("ar".to_string(), cat);
+    let shared_dropins = BTreeMap::new();
+
+    let (loc, _) = build_localizer(
+        "ar",
+        "en-US",
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &app_dropins,
+        &shared_dropins,
+    );
+    let i18n = build_i18n_boot_payload(
+        &APP_META,
+        "ar",
+        "en-US",
+        BUILTIN_APP_LOCALES,
+        BUILTIN_COMMON_LOCALES,
+        &app_dropins,
+        &shared_dropins,
+        Vec::new(),
+    );
+
+    let cfg = AppConfig::default();
+    let boot = build_boot_payload(&cfg, false, Vec::new(), false, None, &loc, i18n);
+    assert!(!contains_bidi_control(&boot.description));
+
+    let html = render_shell_html(&cfg, &boot, "", "", &loc);
+    assert!(!html.contains("<script>alert(1)</script>"));
+    assert!(!html.contains("<script>alert(2)</script>"));
+    assert!(!html.contains("<script>ctx()</script>"));
+    assert!(!html.contains("<script>pal()</script>"));
+    assert!(!html.contains("<img src=x onerror=alert(1)>"));
+    assert!(!html.contains("<svg onload=alert(4)>"));
+    assert!(!html.contains("<b>Skip</b>"));
+    assert!(!html.contains(r#"onmouseover="alert(3)"#));
+    assert!(!html.contains('\u{202E}'));
+    assert!(!html.contains('\u{2066}'));
+    assert!(!html.contains('\u{2069}'));
+    assert!(!html.contains('\u{202D}'));
+
+    let head = html.split("</head>").next().unwrap();
+    assert!(head.contains(r"\u003c/script\u003e"));
+    assert!(html.contains("&lt;script&gt;alert(2)&lt;/script&gt;Insp"));
 }

@@ -282,6 +282,7 @@
     "caeljson.toast.copy_failed": "Copy failed",
     "caeljson.toast.label_value": "Value",
     "caeljson.toast.label_file_path": "File path",
+    "caeljson.toast.label_pretty_json": "Pretty JSON",
     "caeljson.toast.already_pretty_override": "Already pretty (will save as Pretty)",
     "caeljson.toast.already_minified_override": "Already minified (will save as Minified)",
     "caeljson.toast.already_pretty": "Already pretty",
