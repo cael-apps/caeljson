@@ -116,7 +116,7 @@ jobs:
 
       - name: Lint frontend assets with Biome
         if: hashFiles('biome.json') != ''
-        run: biome lint assets
+        run: biome lint assets ui-test/mock.js
 
       - name: Validate Winget manifest
         if: hashFiles('packaging/winget/*.yaml') != ''

@@ -3145,7 +3145,7 @@
     if (!window.CaelUI) return;
     window.CaelUI.openAboutModal({
       name: state.boot.app_name || "CaelJSON",
-      version: state.boot.version || "0.2.0",
+      version: state.boot.version || "0.2.1",
       description: tStr("caeljson.app.description", state.boot.description || ""),
       repoUrl: state.boot.repo_url,
       licenseUrl: state.boot.license_url,
@@ -3593,17 +3593,18 @@
       }
       const themeSel = document.getElementById("pref-color-theme");
       if (themeSel) {
+        const UI = window.CaelUI;
         const current = state.boot.color_theme || "default";
         themeSel.textContent = "";
         const ordered =
-          typeof UI.orderThemes === "function"
+          UI && typeof UI.orderThemes === "function"
             ? UI.orderThemes(state.boot.themes || [])
             : state.boot.themes || [];
         ordered.forEach((t) => {
           const opt = document.createElement("option");
           opt.value = t.id;
           const label =
-            typeof UI.themeDisplayName === "function"
+            UI && typeof UI.themeDisplayName === "function"
               ? UI.themeDisplayName(t)
               : String(t.name || t.id || "");
           opt.textContent = t.is_user
