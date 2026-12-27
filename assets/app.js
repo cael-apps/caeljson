@@ -15,6 +15,76 @@
   const textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
 
   const boot = window.__BOOT__ || {};
+  const I18n = window.CaelI18n;
+
+  function formatNumber(n, opts) {
+    if (I18n && typeof I18n.formatNumber === "function") {
+      return I18n.formatNumber(n, opts);
+    }
+    const num = Number(n);
+    return Number.isFinite(num) ? String(num) : "";
+  }
+
+  function tStr(key, fallback, vars) {
+    if (I18n && typeof I18n.t === "function") {
+      const res = I18n.t(key, vars);
+      if (res !== key) return res;
+    }
+    if (typeof fallback === "string") {
+      if (vars && typeof vars === "object") {
+        return fallback.replace(/\{([A-Za-z0-9_]+)\}/g, (match, name) => {
+          if (!Object.hasOwn(vars, name)) return match;
+          const val = vars[name];
+          if (name === "count" && typeof val === "number" && Number.isFinite(val)) {
+            return formatNumber(val);
+          }
+          return val === null || val === undefined ? "" : String(val);
+        });
+      }
+      return fallback;
+    }
+    return key;
+  }
+
+  function getActiveDir() {
+    if (I18n && typeof I18n.getDir === "function") {
+      return I18n.getDir() === "rtl" ? "rtl" : "ltr";
+    }
+    return boot.i18n?.dir === "rtl" ? "rtl" : "ltr";
+  }
+
+  function makeLtrBdi(text, extraClass = "") {
+    const bdi = document.createElement("bdi");
+    bdi.className = extraClass ? `${extraClass} cael-ltr-isolate` : "cael-ltr-isolate";
+    bdi.textContent = String(text ?? "");
+    return bdi;
+  }
+
+  function appendTextWithLtrExtIsolates(parent, text) {
+    const str = String(text || "");
+    const re = /(\.[A-Za-z0-9]+)/g;
+    let lastIdx = 0;
+    let match = re.exec(str);
+    while (match !== null) {
+      if (match.index > lastIdx) {
+        parent.appendChild(document.createTextNode(str.slice(lastIdx, match.index)));
+      }
+      parent.appendChild(makeLtrBdi(match[0]));
+      lastIdx = match.index + match[0].length;
+      match = re.exec(str);
+    }
+    if (lastIdx < str.length) {
+      parent.appendChild(document.createTextNode(str.slice(lastIdx)));
+    }
+  }
+
+  if (I18n && typeof I18n.init === "function") {
+    I18n.init(boot.i18n);
+  }
+  if (I18n && typeof I18n.applyDom === "function") {
+    I18n.applyDom(document);
+  }
+
   const state = {
     boot,
     docVersion: 0,
@@ -34,6 +104,13 @@
     rawIncomingChunks: null,
     rawLoadedEditGen: -1,
     rawFirstError: null,
+    rawLastDiagnostics: [],
+    rawDiagHasEditError: false,
+    rawEditErrorText: "",
+    progressActive: false,
+    progressKind: "working",
+    progressArg: "",
+    conflictFileName: "",
     searchQueryId: 0,
     searchHits: [],
     searchHitIdx: -1,
@@ -44,6 +121,7 @@
     scrollEndTimer: 0,
     lastSliceReqOffset: -1,
     memoryTimer: 0,
+    lastMemoryMetrics: null,
     lastMetricsText: "",
     lastMetricsTitle: "",
     inspectVersion: 0,
@@ -161,7 +239,9 @@
   }
 
   function revealLabel() {
-    return state.boot.is_windows ? "Reveal in Explorer" : "Reveal in File Manager";
+    return state.boot.is_windows
+      ? tStr("caeljson.menu.reveal_explorer", "Reveal in Explorer")
+      : tStr("caeljson.menu.reveal_file_manager", "Reveal in File Manager");
   }
 
   function baseFileName(fp) {
@@ -188,11 +268,14 @@
   }
 
   function formatBytes(bytes) {
+    if (I18n && typeof I18n.formatBytes === "function") {
+      return I18n.formatBytes(bytes);
+    }
     const n = Number(bytes) || 0;
     if (n < 1024) return `${n} B`;
-    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`;
-    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MiB`;
-    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
 
   function renderRecentFiles() {
@@ -207,26 +290,48 @@
     }
     wrap.classList.remove("hidden");
     files.forEach((fp) => {
+      const fpStr = String(fp);
       const li = document.createElement("li");
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "cj-recent-btn";
-      btn.textContent = String(fp);
-      btn.title = String(fp);
+      btn.appendChild(makeLtrBdi(fpStr));
+      btn.title = fpStr;
       btn.addEventListener("click", () => {
-        postIpc("open_path", { path: String(fp) });
+        postIpc("open_path", { path: fpStr });
       });
       li.appendChild(btn);
       list.appendChild(li);
     });
   }
 
-  function setProgress(active, label = "Working…") {
+  function progressLabelForState(kind, arg) {
+    if (kind === "indexing") {
+      return tStr("caeljson.progress.indexing", "Indexing {name}…", { name: arg || "" });
+    }
+    if (kind === "searching") {
+      return tStr("caeljson.progress.searching", "Searching for “{query}”…", {
+        query: arg || "",
+      });
+    }
+    return tStr("caeljson.progress.working", "Working…");
+  }
+
+  function setProgress(active, kindOrLabel = "working", arg = "") {
     const wrap = el("progress-bar-wrap");
     const text = el("work-progress-label");
     if (!wrap) return;
+    state.progressActive = Boolean(active);
     if (active) {
-      if (text) text.textContent = label;
+      if (kindOrLabel === "working" || kindOrLabel === "indexing" || kindOrLabel === "searching") {
+        state.progressKind = kindOrLabel;
+        state.progressArg = arg;
+        if (text) text.textContent = progressLabelForState(kindOrLabel, arg);
+      } else {
+        state.progressKind = "custom";
+        state.progressArg = String(kindOrLabel || "");
+        if (text) text.textContent = state.progressArg;
+      }
       wrap.classList.remove("hidden");
     } else {
       wrap.classList.add("hidden");
@@ -251,44 +356,58 @@
     const banner = el("conflict-banner");
     const text = el("conflict-banner-text");
     if (!banner) return;
+    state.conflictFileName = fileName ? String(fileName) : "";
     if (text) {
-      text.textContent = fileName
-        ? `"${fileName}" changed on disk. You have unsaved edits.`
-        : "This file changed on disk. You have unsaved edits.";
+      text.textContent = state.conflictFileName
+        ? tStr(
+            "caeljson.banner.conflict_file",
+            '"{name}" changed on disk. You have unsaved edits.',
+            { name: state.conflictFileName },
+          )
+        : tStr(
+            "caeljson.banner.conflict_generic",
+            "This file changed on disk. You have unsaved edits.",
+          );
     }
     banner.classList.remove("hidden");
   }
 
   function hideConflictBanner() {
+    state.conflictFileName = "";
     const banner = el("conflict-banner");
     if (banner) banner.classList.add("hidden");
   }
 
   function showEditError(msg) {
+    const message = String(msg || "");
     const box = el("insp-edit-error");
     if (box) {
-      box.textContent = String(msg || "");
+      box.textContent = message;
       box.classList.remove("hidden");
     }
     const barErr = el("cj-insert-bar-err");
     if (barErr && state.insertBarTarget) {
-      barErr.textContent = String(msg || "");
+      barErr.textContent = message;
       barErr.classList.remove("hidden");
     }
     const rawMsg = el("raw-diag-msg");
     const rawBar = el("raw-diag-bar");
     if (state.rawMounted && state.viewMode !== "tree" && rawMsg && rawBar) {
-      rawMsg.textContent = String(msg || "");
+      state.rawDiagHasEditError = true;
+      state.rawEditErrorText = message;
+      rawMsg.textContent = message;
       rawBar.classList.add("has-error");
       rawBar.classList.remove("is-ok");
     }
     const inspector = el("inspector");
     if ((!inspector || inspector.classList.contains("hidden")) && window.CaelUI) {
-      window.CaelUI.showToast(String(msg || ""));
+      window.CaelUI.showToast(message);
     }
   }
 
   function clearEditError() {
+    state.rawDiagHasEditError = false;
+    state.rawEditErrorText = "";
     const box = el("insp-edit-error");
     if (box) {
       box.textContent = "";
@@ -302,13 +421,20 @@
     const jumpBtn = el("btn-raw-jump-err");
     if (!bar || !msg) return;
     const list = Array.isArray(diagnostics) ? diagnostics : [];
+    state.rawLastDiagnostics = list;
+    state.rawDiagHasEditError = false;
+    state.rawEditErrorText = "";
     const firstErr = list.find((d) => d.severity === "error");
     const firstWarn = list.find((d) => d.severity === "warning");
     state.rawFirstError = firstErr || firstWarn || null;
     if (firstErr) {
       bar.classList.add("has-error");
       bar.classList.remove("is-ok");
-      msg.textContent = `Line ${firstErr.line}, Col ${firstErr.column}: ${firstErr.message}`;
+      msg.textContent = tStr("caeljson.editor.raw_line_col", "Line {line}, Col {col}: {message}", {
+        line: formatNumber(firstErr.line),
+        col: formatNumber(firstErr.column),
+        message: firstErr.message,
+      });
       if (jumpBtn) jumpBtn.classList.remove("hidden");
     } else if (firstWarn) {
       bar.classList.remove("has-error", "is-ok");
@@ -317,7 +443,7 @@
     } else {
       bar.classList.remove("has-error");
       bar.classList.add("is-ok");
-      msg.textContent = "Valid syntax";
+      msg.textContent = tStr("caeljson.editor.raw_valid", "Valid syntax");
       if (jumpBtn) jumpBtn.classList.add("hidden");
     }
   }
@@ -349,7 +475,12 @@
     const text = editor.value;
     const byteLen = utf8ByteLength(text);
     if (byteLen > MAX_RAW_TEXTAREA_BYTES) {
-      showEditError("Raw buffer exceeds 2 MiB limit. Undo or trim content before applying.");
+      showEditError(
+        tStr(
+          "caeljson.editor.raw_buffer_limit",
+          "Raw buffer exceeds 2 MiB limit. Undo or trim content before applying.",
+        ),
+      );
       return false;
     }
     state.rawEditSeq += 1;
@@ -374,7 +505,12 @@
 
     const chunks = chunkStringUtf8(text, state.docVersion, editSeq);
     if (chunks.length === 0 || chunks.length > MAX_RAW_SYNC_CHUNKS) {
-      showEditError("Raw text requires too many chunks to sync safely.");
+      showEditError(
+        tStr(
+          "caeljson.editor.raw_too_many_chunks",
+          "Raw text requires too many chunks to sync safely.",
+        ),
+      );
       return false;
     }
     postIpc("raw_sync_begin", {
@@ -414,18 +550,20 @@
     const textarea = document.createElement("textarea");
     textarea.id = "raw-editor";
     textarea.className = "cj-raw-textarea";
+    textarea.dir = "ltr";
     textarea.spellcheck = false;
     textarea.autocomplete = "off";
-    textarea.setAttribute("aria-label", "Raw JSON editor");
+    textarea.setAttribute("aria-label", tStr("caeljson.a11y.raw_editor", "Raw JSON editor"));
 
     const diagBar = document.createElement("div");
     diagBar.id = "raw-diag-bar";
     diagBar.className = "cj-raw-diag-bar";
+    diagBar.dir = getActiveDir();
 
     const diagMsg = document.createElement("span");
     diagMsg.id = "raw-diag-msg";
     diagMsg.className = "cj-raw-diag-msg";
-    diagMsg.textContent = "Ready";
+    diagMsg.textContent = tStr("common.status.ready", "Ready");
 
     const diagActions = document.createElement("div");
     diagActions.className = "cj-raw-diag-actions";
@@ -434,14 +572,14 @@
     jumpBtn.id = "btn-raw-jump-err";
     jumpBtn.type = "button";
     jumpBtn.className = "about-btn hidden";
-    jumpBtn.textContent = "Go to Error";
+    jumpBtn.textContent = tStr("caeljson.editor.raw_go_to_error", "Go to Error");
     jumpBtn.addEventListener("click", () => jumpToRawError());
 
     const applyBtn = document.createElement("button");
     applyBtn.id = "btn-raw-apply";
     applyBtn.type = "button";
     applyBtn.className = "about-btn about-btn-primary";
-    applyBtn.textContent = "Apply to Tree";
+    applyBtn.textContent = tStr("caeljson.editor.raw_apply_tree", "Apply to Tree");
     applyBtn.addEventListener("click", () => sendRawSync(true));
 
     diagActions.appendChild(jumpBtn);
@@ -497,7 +635,10 @@
       if (!state.summary.raw_editable) {
         const reason =
           state.summary.read_only_reason ||
-          "Raw editor is limited to files ≤ 2 MiB (Inspector editing remains available).";
+          tStr(
+            "caeljson.editor.raw_limit_toast",
+            "Raw editor is limited to files ≤ 2 MiB (Inspector editing remains available).",
+          );
         if (window.CaelUI) window.CaelUI.showToast(reason);
         return;
       }
@@ -582,26 +723,26 @@
       const canSave = hasDoc && !state.summary.read_only;
       const items = [
         {
-          label: "New File",
+          label: tStr("caeljson.menu.new_file", "New File"),
           shortcut: "Ctrl+N",
           shortcutAria: "Control+N",
           onClick: () => postIpc("new_document"),
         },
         {
-          label: "Open File…",
+          label: tStr("caeljson.menu.open_file_ellipsis", "Open File…"),
           shortcut: "Ctrl+O",
           shortcutAria: "Control+O",
           onClick: () => postIpc("open_dialog"),
         },
         {
-          label: "Save",
+          label: tStr("caeljson.menu.save", "Save"),
           shortcut: "Ctrl+S",
           shortcutAria: "Control+S",
           disabled: !canSave,
           onClick: () => requestSave(false),
         },
         {
-          label: "Save As…",
+          label: tStr("caeljson.menu.save_as_ellipsis", "Save As…"),
           shortcut: "Ctrl+Shift+S",
           shortcutAria: "Control+Shift+S",
           disabled: !canSave,
@@ -609,7 +750,7 @@
         },
         { type: "divider" },
         {
-          label: "Reload",
+          label: tStr("caeljson.menu.reload", "Reload"),
           shortcut: "Ctrl+R",
           shortcutAria: "Control+R",
           disabled: !hasDoc || Boolean(state.summary.is_untitled),
@@ -623,10 +764,13 @@
           onClick: () => postIpc("reveal_current_file"),
         },
         { type: "divider" },
-        { type: "section", label: "Recent Files" },
+        { type: "section", label: tStr("caeljson.menu.recent_files", "Recent Files") },
       ];
       if (recent.length === 0) {
-        items.push({ label: "(No recent files)", disabled: true });
+        items.push({
+          label: tStr("caeljson.menu.no_recent_files", "(No recent files)"),
+          disabled: true,
+        });
       } else {
         recent.forEach((fp) => {
           const full = String(fp);
@@ -639,20 +783,20 @@
       }
       items.push(
         {
-          label: "Clear Recent Files",
+          label: tStr("caeljson.menu.clear_recent", "Clear Recent Files"),
           disabled: recent.length === 0,
           onClick: () => postIpc("clear_recent_files"),
         },
         { type: "divider" },
         {
-          label: "Preferences…",
+          label: tStr("caeljson.menu.preferences", "Preferences…"),
           shortcut: "Ctrl+,",
           shortcutAria: "Control+,",
           onClick: () => openPreferences(),
         },
         { type: "divider" },
         {
-          label: "Exit",
+          label: tStr("caeljson.menu.exit", "Exit"),
           shortcut: "Alt+F4",
           shortcutAria: "Alt+F4",
           restoreFocus: false,
@@ -662,7 +806,7 @@
       window.CaelUI.openMenuPopover({
         kind,
         anchorId,
-        ariaLabel: "File menu",
+        ariaLabel: tStr("caeljson.menu.file_aria", "File menu"),
         focusFirst,
         items,
       });
@@ -676,18 +820,18 @@
       window.CaelUI.openMenuPopover({
         kind,
         anchorId,
-        ariaLabel: "Edit menu",
+        ariaLabel: tStr("caeljson.menu.edit_aria", "Edit menu"),
         focusFirst,
         items: [
           {
-            label: "Undo",
+            label: tStr("caeljson.menu.undo", "Undo"),
             shortcut: "Ctrl+Z",
             shortcutAria: "Control+Z",
             disabled: !canUndo,
             onClick: () => requestUndo(),
           },
           {
-            label: "Redo",
+            label: tStr("caeljson.menu.redo", "Redo"),
             shortcut: "Ctrl+Y",
             shortcutAria: "Control+Y",
             disabled: !canRedo,
@@ -695,18 +839,20 @@
           },
           { type: "divider" },
           {
-            label: isJson ? "Pretty JSON" : "Compact Lines",
+            label: isJson
+              ? tStr("caeljson.menu.pretty_json", "Pretty JSON")
+              : tStr("caeljson.menu.compact_lines", "Compact Lines"),
             disabled: !canEdit,
             onClick: () => requestFormat(false),
           },
           {
-            label: "Minify JSON",
+            label: tStr("caeljson.menu.minify_json", "Minify JSON"),
             disabled: !canEdit || !isJson,
             onClick: () => requestFormat(true),
           },
           { type: "divider" },
           {
-            label: "Copy Value",
+            label: tStr("caeljson.menu.copy_value", "Copy Value"),
             disabled: !hasSelection,
             onClick: () => {
               if (state.summary && state.selectedItemId !== null) {
@@ -719,7 +865,7 @@
             },
           },
           {
-            label: "Copy JSONPath",
+            label: tStr("caeljson.menu.copy_jsonpath", "Copy JSONPath"),
             disabled: !hasSelection,
             onClick: () => {
               if (state.summary && state.selectedItemId !== null) {
@@ -732,7 +878,7 @@
             },
           },
           {
-            label: "Copy Pretty JSON",
+            label: tStr("caeljson.menu.copy_pretty_json", "Copy Pretty JSON"),
             disabled: !hasSelection,
             onClick: () => {
               if (state.summary && state.selectedItemId !== null) {
@@ -745,7 +891,7 @@
             },
           },
           {
-            label: "Copy File Path",
+            label: tStr("caeljson.menu.copy_file_path", "Copy File Path"),
             disabled: !hasDoc,
             onClick: () => {
               if (state.summary) {
@@ -755,7 +901,7 @@
           },
           { type: "divider" },
           {
-            label: "Find…",
+            label: tStr("caeljson.menu.find_ellipsis", "Find…"),
             shortcut: "Ctrl+F",
             shortcutAria: "Control+F",
             disabled: !hasDoc,
@@ -770,24 +916,24 @@
       window.CaelUI.openMenuPopover({
         kind,
         anchorId,
-        ariaLabel: "View menu",
+        ariaLabel: tStr("caeljson.menu.view_aria", "View menu"),
         focusFirst,
         items: [
           {
-            label: "Command Palette…",
+            label: tStr("caeljson.menu.command_palette", "Command Palette…"),
             shortcut: "Ctrl+K",
             shortcutAria: "Control+K",
             onClick: () => openPalette(),
           },
           { type: "divider" },
           {
-            label: "Inspector Panel",
+            label: tStr("caeljson.menu.inspector_panel", "Inspector Panel"),
             role: "menuitemcheckbox",
             checked: isInspectorVisible(),
             onClick: () => toggleInspector(),
           },
           {
-            label: "Expand All",
+            label: tStr("caeljson.menu.expand_all", "Expand All"),
             disabled: !isJson,
             onClick: () => {
               if (state.summary && state.summary.mode === "json") {
@@ -801,7 +947,7 @@
             },
           },
           {
-            label: "Collapse All",
+            label: tStr("caeljson.menu.collapse_all", "Collapse All"),
             disabled: !isJson,
             onClick: () => {
               if (state.summary && state.summary.mode === "json") {
@@ -815,46 +961,46 @@
           },
           { type: "divider" },
           {
-            label: "Zoom In",
+            label: tStr("caeljson.menu.zoom_in", "Zoom In"),
             shortcut: "Ctrl+=",
             shortcutAria: "Control+=",
             onClick: () => setZoomPercent(getZoomPercent() + ZOOM_STEP),
           },
           {
-            label: "Zoom Out",
+            label: tStr("caeljson.menu.zoom_out", "Zoom Out"),
             shortcut: "Ctrl+-",
             shortcutAria: "Control+-",
             onClick: () => setZoomPercent(getZoomPercent() - ZOOM_STEP),
           },
           {
-            label: "Reset Zoom",
+            label: tStr("caeljson.menu.reset_zoom", "Reset Zoom"),
             shortcut: "Ctrl+0",
             shortcutAria: "Control+0",
             onClick: () => setZoomPercent(100),
           },
           { type: "divider" },
-          { type: "section", label: "Theme Mode" },
+          { type: "section", label: tStr("caeljson.menu.theme_mode", "Theme Mode") },
           {
-            label: "System",
+            label: tStr("common.toolbar.theme_system", "System"),
             role: "menuitemradio",
             checked: mode === "system",
             onClick: () => postIpc("set_theme_mode", { mode: "system" }),
           },
           {
-            label: "Light",
+            label: tStr("common.toolbar.theme_light", "Light"),
             role: "menuitemradio",
             checked: mode === "light",
             onClick: () => postIpc("set_theme_mode", { mode: "light" }),
           },
           {
-            label: "Dark",
+            label: tStr("common.toolbar.theme_dark", "Dark"),
             role: "menuitemradio",
             checked: mode === "dark",
             onClick: () => postIpc("set_theme_mode", { mode: "dark" }),
           },
           { type: "divider" },
           {
-            label: "Always on Top",
+            label: tStr("caeljson.menu.always_on_top", "Always on Top"),
             role: "menuitemcheckbox",
             checked: Boolean(state.boot.always_on_top),
             shortcut: "Ctrl+Shift+P",
@@ -862,7 +1008,7 @@
             onClick: () => postIpc("toggle_always_on_top"),
           },
           {
-            label: "Show Memory Metrics",
+            label: tStr("caeljson.menu.show_memory_metrics", "Show Memory Metrics"),
             role: "menuitemcheckbox",
             checked: Boolean(state.boot.show_memory_metrics),
             onClick: () =>
@@ -887,15 +1033,30 @@
       const seg = document.createElement("div");
       seg.className = "cj-mode-seg";
       seg.setAttribute("role", "group");
-      seg.setAttribute("aria-label", "View mode");
+      seg.setAttribute("aria-label", tStr("caeljson.a11y.view_mode", "View mode"));
       const rawOk = Boolean(state.summary.raw_editable);
       const rawTitle = rawOk
         ? ""
-        : state.summary.read_only_reason || "Raw editor limited to files ≤ 2 MiB";
+        : state.summary.read_only_reason ||
+          tStr("caeljson.toolbar.raw_limit_title", "Raw editor limited to files ≤ 2 MiB");
       [
-        { id: "tree", label: "Tree", title: "Structured tree view" },
-        { id: "split", label: "Split", title: rawTitle || "Side-by-side tree & raw editor" },
-        { id: "raw", label: "Raw", title: rawTitle || "Raw JSON/JSONL text editor" },
+        {
+          id: "tree",
+          label: tStr("caeljson.toolbar.mode_tree", "Tree"),
+          title: tStr("caeljson.toolbar.mode_tree_title", "Structured tree view"),
+        },
+        {
+          id: "split",
+          label: tStr("caeljson.toolbar.mode_split", "Split"),
+          title:
+            rawTitle ||
+            tStr("caeljson.toolbar.mode_split_title", "Side-by-side tree & raw editor"),
+        },
+        {
+          id: "raw",
+          label: tStr("caeljson.toolbar.mode_raw", "Raw"),
+          title: rawTitle || tStr("caeljson.toolbar.mode_raw_title", "Raw JSON/JSONL text editor"),
+        },
       ].forEach((m) => {
         const b = document.createElement("button");
         b.type = "button";
@@ -914,17 +1075,23 @@
       if (!state.summary.read_only) {
         rightControls.push({
           id: "btn-format-doc",
-          label: isJson ? "Pretty" : "Compact",
-          title: isJson ? "Pretty-print JSON" : "Compact each JSONL record to one line",
-          ariaLabel: isJson ? "Pretty-print JSON" : "Compact JSONL lines",
+          label: isJson
+            ? tStr("caeljson.toolbar.pretty", "Pretty")
+            : tStr("caeljson.toolbar.compact", "Compact"),
+          title: isJson
+            ? tStr("caeljson.toolbar.pretty_title", "Pretty-print JSON")
+            : tStr("caeljson.toolbar.compact_title", "Compact each JSONL record to one line"),
+          ariaLabel: isJson
+            ? tStr("caeljson.toolbar.pretty_title", "Pretty-print JSON")
+            : tStr("caeljson.toolbar.compact_aria", "Compact JSONL lines"),
           onClick: () => requestFormat(false),
         });
         if (isJson) {
           rightControls.push({
             id: "btn-minify-doc",
-            label: "Minify",
-            title: "Minify JSON",
-            ariaLabel: "Minify JSON",
+            label: tStr("caeljson.toolbar.minify", "Minify"),
+            title: tStr("caeljson.toolbar.minify_title", "Minify JSON"),
+            ariaLabel: tStr("caeljson.toolbar.minify_title", "Minify JSON"),
             onClick: () => requestFormat(true),
           });
         }
@@ -934,9 +1101,9 @@
     if (isJson) {
       rightControls.push({
         id: "btn-expand-all",
-        label: "Expand",
-        title: "Expand level (2 levels)",
-        ariaLabel: "Expand level",
+        label: tStr("caeljson.toolbar.expand", "Expand"),
+        title: tStr("caeljson.toolbar.expand_title", "Expand level (2 levels)"),
+        ariaLabel: tStr("caeljson.toolbar.expand_aria", "Expand level"),
         onClick: () => {
           postIpc("expand_shallow", {
             doc_version: state.docVersion,
@@ -948,9 +1115,9 @@
       });
       rightControls.push({
         id: "btn-collapse-all",
-        label: "Collapse",
-        title: "Collapse all",
-        ariaLabel: "Collapse all",
+        label: tStr("caeljson.toolbar.collapse", "Collapse"),
+        title: tStr("caeljson.toolbar.collapse_title", "Collapse all"),
+        ariaLabel: tStr("caeljson.toolbar.collapse_title", "Collapse all"),
         onClick: () => {
           postIpc("collapse_all", {
             doc_version: state.docVersion,
@@ -963,9 +1130,24 @@
 
     window.CaelUI.renderStandardToolbar(toolbarEl, {
       menus: [
-        { id: "file", kind: "file", label: "File", title: "File menu" },
-        { id: "edit", kind: "edit", label: "Edit", title: "Edit menu" },
-        { id: "view", kind: "view", label: "View", title: "View menu" },
+        {
+          id: "file",
+          kind: "file",
+          label: tStr("caeljson.menu.file", "File"),
+          title: tStr("caeljson.menu.file_aria", "File menu"),
+        },
+        {
+          id: "edit",
+          kind: "edit",
+          label: tStr("caeljson.menu.edit", "Edit"),
+          title: tStr("caeljson.menu.edit_aria", "Edit menu"),
+        },
+        {
+          id: "view",
+          kind: "view",
+          label: tStr("caeljson.menu.view", "View"),
+          title: tStr("caeljson.menu.view_aria", "View menu"),
+        },
       ],
       onOpenMenu: (kind, anchorId, focusFirst) => openToolbarMenu(kind, anchorId, focusFirst),
       onCommands: () => openPalette(),
@@ -974,8 +1156,8 @@
         {
           id: "btn-reload",
           icon: "reload",
-          title: "Reload File (Ctrl+R / F5)",
-          ariaLabel: "Reload file",
+          title: tStr("caeljson.toolbar.reload_title", "Reload File (Ctrl+R / F5)"),
+          ariaLabel: tStr("caeljson.toolbar.reload_aria", "Reload file"),
           disabled: !hasDoc,
           onClick: (e) => {
             if (!state.summary) return;
@@ -986,8 +1168,8 @@
         {
           id: "btn-inspector",
           icon: "toc",
-          title: "Toggle Inspector Panel",
-          ariaLabel: "Inspector panel",
+          title: tStr("caeljson.toolbar.inspector_title", "Toggle Inspector Panel"),
+          ariaLabel: tStr("caeljson.menu.inspector_panel", "Inspector Panel"),
           ariaPressed: isInspectorVisible(),
           active: isInspectorVisible(),
           onClick: () => toggleInspector(),
@@ -995,8 +1177,8 @@
         {
           id: "btn-find",
           icon: "search",
-          title: "Find keys, paths, or values (Ctrl+F)",
-          ariaLabel: "Find",
+          title: tStr("caeljson.toolbar.find_title", "Find keys, paths, or values (Ctrl+F)"),
+          ariaLabel: tStr("caeljson.toolbar.find_aria", "Find"),
           disabled: !hasDoc,
           onClick: () => openFindBar(),
         },
@@ -1028,12 +1210,12 @@
     const rightItems = [];
 
     if (!s) {
-      leftItems.push({ text: "Ready", sepBefore: showMetrics });
+      leftItems.push({ text: tStr("common.status.ready", "Ready"), sepBefore: showMetrics });
     } else {
       let sepFirst = showMetrics;
       if (isDocDirty()) {
         leftItems.push({
-          text: "● Modified",
+          text: tStr("caeljson.status.modified", "● Modified"),
           extraClass: "cj-sb-dirty",
           sepBefore: sepFirst,
         });
@@ -1041,7 +1223,7 @@
       }
       if (s.read_only) {
         leftItems.push({
-          text: "Read-Only",
+          text: tStr("caeljson.status.read_only", "Read-Only"),
           extraClass: "cj-sb-ro",
           sepBefore: sepFirst,
         });
@@ -1049,7 +1231,9 @@
       }
       const encText = s.has_bom ? "UTF-8 BOM" : "UTF-8";
       leftItems.push({
-        text: s.had_invalid_utf8 ? `${encText} · lossy UTF-8` : encText,
+        text: s.had_invalid_utf8
+          ? tStr("caeljson.status.lossy_utf8", "{encoding} · lossy UTF-8", { encoding: encText })
+          : encText,
         sepBefore: sepFirst,
       });
       if (s.line_ending_label) {
@@ -1061,10 +1245,22 @@
       });
 
       const flags = [];
-      if (s.depth_capped) flags.push(`Depth capped (max ${s.max_depth_seen})`);
-      if (s.has_bidi_controls) flags.push("BiDi controls");
+      if (s.depth_capped) {
+        flags.push(
+          tStr("caeljson.status.depth_capped", "Depth capped (max {depth})", {
+            depth: formatNumber(s.max_depth_seen),
+          }),
+        );
+      }
+      if (s.has_bidi_controls) {
+        flags.push(tStr("caeljson.status.bidi_controls", "BiDi controls"));
+      }
       if (Array.isArray(s.diagnostics) && s.diagnostics.length > 0 && !s.depth_capped) {
-        flags.push(`${s.diagnostics.length} diagnostic${s.diagnostics.length === 1 ? "" : "s"}`);
+        flags.push(
+          tStr("caeljson.count.diagnostics", "{count} diagnostics", {
+            count: Number(s.diagnostics.length),
+          }),
+        );
       }
       if (flags.length > 0) {
         leftItems.push({
@@ -1076,12 +1272,13 @@
 
       const countText =
         s.mode === "jsonl"
-          ? `${s.line_count.toLocaleString()} lines`
-          : `${s.node_count.toLocaleString()} nodes`;
-      rightItems.push({
-        text: `${countText} · ${formatBytes(s.file_size)}`,
-        mono: true,
-      });
+          ? tStr("caeljson.count.lines", "{count} lines", { count: Number(s.line_count) })
+          : tStr("caeljson.count.nodes", "{count} nodes", { count: Number(s.node_count) });
+      const rightSpan = document.createElement("span");
+      rightSpan.className = "sb-item sb-mono";
+      rightSpan.appendChild(document.createTextNode(`${countText} · `));
+      rightSpan.appendChild(makeLtrBdi(formatBytes(s.file_size)));
+      rightItems.push(rightSpan);
     }
 
     window.CaelUI.renderStandardStatusBar(barEl, {
@@ -1091,10 +1288,39 @@
       rightItems,
     });
 
-    if (showMetrics && state.lastMetricsTitle) {
+    if (showMetrics) {
       const mEl = el("sb-metrics");
-      if (mEl) mEl.title = state.lastMetricsTitle;
+      if (mEl && state.lastMemoryMetrics) {
+        renderMetricsElement(mEl, state.lastMemoryMetrics);
+      } else if (mEl && state.lastMetricsTitle) {
+        mEl.title = state.lastMetricsTitle;
+      }
     }
+  }
+
+  function renderMetricsElement(memEl, m) {
+    if (!memEl || !m) return;
+    const totalStr = formatBytes(m.total_bytes);
+    const labelTpl = tStr("caeljson.status.ram_label", "RAM {total}", { total: totalStr });
+    memEl.replaceChildren();
+    const idx = labelTpl.indexOf(totalStr);
+    if (idx >= 0 && totalStr) {
+      if (idx > 0) memEl.appendChild(document.createTextNode(labelTpl.slice(0, idx)));
+      memEl.appendChild(makeLtrBdi(totalStr));
+      const rest = labelTpl.slice(idx + totalStr.length);
+      if (rest) memEl.appendChild(document.createTextNode(rest));
+    } else {
+      memEl.textContent = labelTpl;
+    }
+    memEl.title = tStr(
+      "caeljson.status.ram_tooltip",
+      "Host: {app} · WebView: {webview} ({procs} procs)",
+      {
+        app: formatBytes(m.app_bytes),
+        webview: formatBytes(m.webview_bytes),
+        procs: formatNumber(m.webview_processes),
+      },
+    );
   }
 
   function clearInspector() {
@@ -1157,16 +1383,19 @@
     if (keyEl) keyEl.textContent = String(info.key_display || "");
     if (pathEl) pathEl.textContent = String(info.json_path || "$");
     if (typeEl) {
+      const childCount = Number(info.child_count);
       const children =
-        info.child_count > 0 ? ` (${Number(info.child_count).toLocaleString()} items)` : "";
+        childCount > 0
+          ? ` (${tStr("caeljson.count.items", "{count} items", { count: childCount })})`
+          : "";
       typeEl.textContent = `${info.kind_label || "value"}${children}`;
     }
-    if (sizeEl) sizeEl.textContent = formatBytes(info.byte_size);
+    if (sizeEl) sizeEl.replaceChildren(makeLtrBdi(formatBytes(info.byte_size)));
     if (bidiEl) bidiEl.classList.toggle("hidden", !info.has_bidi);
     if (capEl) capEl.classList.toggle("hidden", !info.is_opaque_capped);
     if (previewEl) {
       previewEl.textContent = info.truncated
-        ? `${info.preview}\n\n… (truncated for display)`
+        ? `${info.preview}\n\n${tStr("caeljson.inspector.truncated", "… (truncated for display)")}`
         : String(info.preview || "");
     }
     if (selEl) selEl.textContent = String(info.json_path || "");
@@ -1218,7 +1447,9 @@
       addWrap.classList.toggle("hidden", !showAdd);
       if (showAdd) {
         const isObj = info.kind === "object";
-        addLabel.textContent = isObj ? "Add Object Property" : "Append Array Item";
+        addLabel.textContent = isObj
+          ? tStr("caeljson.inspector.add_object_property", "Add Object Property")
+          : tStr("caeljson.inspector.append_array_item", "Append Array Item");
         addKey.classList.toggle("hidden", !isObj);
         addKey.value = "";
         syncInspectorAddTypeControl();
@@ -1262,24 +1493,42 @@
     if (!row || !state.summary) return;
     if (state.summary.read_only) {
       if (window.CaelUI) {
-        window.CaelUI.showToast(state.summary.read_only_reason || "Document is read-only.");
+        window.CaelUI.showToast(
+          state.summary.read_only_reason ||
+            tStr("caeljson.editor.err_doc_readonly", "Document is read-only."),
+        );
       }
       return;
     }
     if (state.summary.mode === "json" && state.summary.has_syntax_errors) {
       if (window.CaelUI) {
-        window.CaelUI.showToast("Fix JSON syntax errors in Raw mode before editing.");
+        window.CaelUI.showToast(
+          tStr(
+            "caeljson.editor.err_fix_syntax",
+            "Fix JSON syntax errors in Raw mode before editing.",
+          ),
+        );
       }
       return;
     }
     if (row.is_opaque_capped) {
       if (window.CaelUI) {
-        window.CaelUI.showToast("Depth-capped subtree cannot be edited inline.");
+        window.CaelUI.showToast(
+          tStr(
+            "caeljson.editor.err_capped_subtree",
+            "Depth-capped subtree cannot be edited inline.",
+          ),
+        );
       }
       return;
     }
     if (state.rawDirtyLocal) {
-      showEditError("Apply pending Raw editor changes before editing in the Tree.");
+      showEditError(
+        tStr(
+          "caeljson.editor.err_apply_raw_tree",
+          "Apply pending Raw editor changes before editing in the Tree.",
+        ),
+      );
       return;
     }
     if (state.currentInspect && state.currentInspect.id === row.id) {
@@ -1327,7 +1576,7 @@
       input.type = "text";
       input.className = "cj-inline-input cj-mono";
       input.value = initialKey;
-      input.setAttribute("aria-label", "Edit object key");
+      input.setAttribute("aria-label", tStr("caeljson.a11y.edit_object_key", "Edit object key"));
       wrap.appendChild(input);
       focusTarget = input;
       isChanged = () => input.value !== initialKey;
@@ -1347,7 +1596,7 @@
       input.type = "text";
       input.className = "cj-inline-input cj-mono";
       input.value = initialJsonl;
-      input.setAttribute("aria-label", "Edit JSONL line");
+      input.setAttribute("aria-label", tStr("caeljson.a11y.edit_jsonl_line", "Edit JSONL line"));
       wrap.appendChild(input);
       focusTarget = input;
       isChanged = () => input.value !== initialJsonl;
@@ -1364,7 +1613,7 @@
     } else {
       const typeSel = document.createElement("select");
       typeSel.className = "cj-inline-select";
-      typeSel.setAttribute("aria-label", "Value type");
+      typeSel.setAttribute("aria-label", tStr("caeljson.a11y.value_type", "Value type"));
       [
         ["string", "str"],
         ["number", "num"],
@@ -1383,14 +1632,14 @@
       const valInput = document.createElement("input");
       valInput.type = "text";
       valInput.className = "cj-inline-input cj-mono";
-      valInput.setAttribute("aria-label", "Edit value");
+      valInput.setAttribute("aria-label", tStr("caeljson.a11y.edit_value", "Edit value"));
       const initialTextVal =
         info.kind === "string" || info.kind === "number" ? String(info.edit_value ?? "") : "";
       valInput.value = initialTextVal;
 
       const boolSel = document.createElement("select");
       boolSel.className = "cj-inline-select";
-      boolSel.setAttribute("aria-label", "Boolean value");
+      boolSel.setAttribute("aria-label", tStr("caeljson.a11y.bool_value", "Boolean value"));
       ["true", "false"].forEach((v) => {
         const opt = document.createElement("option");
         opt.value = v;
@@ -1511,7 +1760,7 @@
     bar.id = "cj-insert-bar";
     bar.className = "cj-insert-bar hidden";
     bar.setAttribute("role", "form");
-    bar.setAttribute("aria-label", "Insert item");
+    bar.setAttribute("aria-label", tStr("caeljson.a11y.insert_item", "Insert item"));
 
     const row = document.createElement("div");
     row.className = "cj-insert-bar-row";
@@ -1524,22 +1773,23 @@
     keyInput.id = "cj-insert-key";
     keyInput.type = "text";
     keyInput.className = "cj-input cj-mono";
-    keyInput.placeholder = "Key name";
+    keyInput.dir = "ltr";
+    keyInput.placeholder = tStr("caeljson.inspector.key_name_placeholder", "Key name");
     keyInput.autocomplete = "off";
     keyInput.spellcheck = false;
-    keyInput.setAttribute("aria-label", "New property key");
+    keyInput.setAttribute("aria-label", tStr("caeljson.a11y.new_property_key", "New property key"));
 
     const typeSel = document.createElement("select");
     typeSel.id = "cj-insert-type";
     typeSel.className = "cj-select";
-    typeSel.setAttribute("aria-label", "New item type");
+    typeSel.setAttribute("aria-label", tStr("caeljson.a11y.new_item_type", "New item type"));
     [
-      ["string", "string"],
-      ["number", "number"],
-      ["bool", "boolean"],
-      ["null", "null"],
-      ["object", "object {}"],
-      ["array", "array []"],
+      ["string", tStr("caeljson.inspector.type_string", "string")],
+      ["number", tStr("caeljson.inspector.type_number", "number")],
+      ["bool", tStr("caeljson.inspector.type_boolean", "boolean")],
+      ["null", tStr("caeljson.inspector.type_null", "null")],
+      ["object", tStr("caeljson.inspector.type_object", "object {}")],
+      ["array", tStr("caeljson.inspector.type_array", "array []")],
     ].forEach(([val, lbl]) => {
       const opt = document.createElement("option");
       opt.value = val;
@@ -1551,15 +1801,16 @@
     valInput.id = "cj-insert-val";
     valInput.type = "text";
     valInput.className = "cj-input cj-mono";
-    valInput.placeholder = "Value";
+    valInput.dir = "ltr";
+    valInput.placeholder = tStr("caeljson.inspector.value_placeholder", "Value");
     valInput.autocomplete = "off";
     valInput.spellcheck = false;
-    valInput.setAttribute("aria-label", "New item value");
+    valInput.setAttribute("aria-label", tStr("caeljson.a11y.new_item_value", "New item value"));
 
     const boolSel = document.createElement("select");
     boolSel.id = "cj-insert-bool";
     boolSel.className = "cj-select hidden";
-    boolSel.setAttribute("aria-label", "Boolean value");
+    boolSel.setAttribute("aria-label", tStr("caeljson.a11y.bool_value", "Boolean value"));
     ["true", "false"].forEach((v) => {
       const opt = document.createElement("option");
       opt.value = v;
@@ -1571,13 +1822,13 @@
     submitBtn.id = "cj-insert-submit";
     submitBtn.type = "button";
     submitBtn.className = "about-btn about-btn-primary";
-    submitBtn.textContent = "Insert";
+    submitBtn.textContent = tStr("caeljson.editor.insert", "Insert");
 
     const cancelBtn = document.createElement("button");
     cancelBtn.id = "cj-insert-cancel";
     cancelBtn.type = "button";
     cancelBtn.className = "about-btn";
-    cancelBtn.textContent = "Cancel";
+    cancelBtn.textContent = tStr("common.dialog.cancel", "Cancel");
 
     const err = document.createElement("div");
     err.id = "cj-insert-bar-err";
@@ -1603,7 +1854,12 @@
       const t = state.insertBarTarget;
       if (!t || !state.summary) return;
       if (state.rawDirtyLocal) {
-        showEditError("Apply pending Raw editor changes before inserting.");
+        showEditError(
+          tStr(
+            "caeljson.editor.err_apply_raw_insert",
+            "Apply pending Raw editor changes before inserting.",
+          ),
+        );
         return;
       }
       if (t.mode === "jsonl_after") {
@@ -1678,17 +1934,87 @@
     return bar;
   }
 
+  function updateInsertBarTitle(target) {
+    const title = el("cj-insert-bar-title");
+    if (!title || !target) return;
+    if (target.mode === "jsonl_after") {
+      title.textContent = tStr("caeljson.editor.insert_line_after", "Insert line after [{index}]", {
+        index: formatNumber(target.lineIdx),
+      });
+    } else if (target.mode === "jsonl_append") {
+      title.textContent = tStr("caeljson.editor.append_jsonl_line", "Append JSONL line");
+    } else {
+      const isObj = target.parentKind === "object";
+      title.textContent = isObj
+        ? tStr("caeljson.editor.insert_into", "Insert into {label}", {
+            label: target.label || tStr("caeljson.context.object_fallback", "object"),
+          })
+        : tStr("caeljson.editor.append_to", "Append to {label}", {
+            label: target.label || tStr("caeljson.context.array_fallback", "array"),
+          });
+    }
+  }
+
+  function refreshInsertBarLocale() {
+    const bar = el("cj-insert-bar");
+    if (!bar) return;
+    bar.setAttribute("aria-label", tStr("caeljson.a11y.insert_item", "Insert item"));
+    const keyInput = el("cj-insert-key");
+    if (keyInput) {
+      keyInput.placeholder = tStr("caeljson.inspector.key_name_placeholder", "Key name");
+      keyInput.setAttribute(
+        "aria-label",
+        tStr("caeljson.a11y.new_property_key", "New property key"),
+      );
+    }
+    const typeSel = el("cj-insert-type");
+    if (typeSel) {
+      typeSel.setAttribute("aria-label", tStr("caeljson.a11y.new_item_type", "New item type"));
+      const typeLabels = {
+        string: tStr("caeljson.inspector.type_string", "string"),
+        number: tStr("caeljson.inspector.type_number", "number"),
+        bool: tStr("caeljson.inspector.type_boolean", "boolean"),
+        null: tStr("caeljson.inspector.type_null", "null"),
+        object: tStr("caeljson.inspector.type_object", "object {}"),
+        array: tStr("caeljson.inspector.type_array", "array []"),
+      };
+      Array.from(typeSel.options).forEach((opt) => {
+        if (Object.hasOwn(typeLabels, opt.value)) opt.textContent = typeLabels[opt.value];
+      });
+    }
+    const valInput = el("cj-insert-val");
+    if (valInput) {
+      valInput.setAttribute("aria-label", tStr("caeljson.a11y.new_item_value", "New item value"));
+      if (state.insertBarTarget && state.insertBarTarget.mode === "json") {
+        valInput.placeholder = tStr("caeljson.inspector.value_placeholder", "Value");
+      }
+    }
+    const boolSel = el("cj-insert-bool");
+    if (boolSel) {
+      boolSel.setAttribute("aria-label", tStr("caeljson.a11y.bool_value", "Boolean value"));
+    }
+    const submitBtn = el("cj-insert-submit");
+    if (submitBtn) submitBtn.textContent = tStr("caeljson.editor.insert", "Insert");
+    const cancelBtn = el("cj-insert-cancel");
+    if (cancelBtn) cancelBtn.textContent = tStr("common.dialog.cancel", "Cancel");
+    if (state.insertBarTarget) updateInsertBarTitle(state.insertBarTarget);
+  }
+
   function openInsertBar(target) {
     if (!target || !state.summary) return;
     if (state.rawDirtyLocal) {
-      showEditError("Apply pending Raw editor changes before inserting.");
+      showEditError(
+        tStr(
+          "caeljson.editor.err_apply_raw_insert",
+          "Apply pending Raw editor changes before inserting.",
+        ),
+      );
       return;
     }
     const bar = ensureInsertBarMounted();
     if (!bar) return;
     state.insertBarTarget = target;
 
-    const title = el("cj-insert-bar-title");
     const keyInput = el("cj-insert-key");
     const typeSel = el("cj-insert-type");
     const valInput = el("cj-insert-val");
@@ -1699,20 +2025,9 @@
       err.classList.add("hidden");
     }
 
-    if (target.mode === "jsonl_after") {
-      if (title) title.textContent = `Insert line after [${target.lineIdx}]`;
-      if (keyInput) keyInput.classList.add("hidden");
-      if (typeSel) typeSel.classList.add("hidden");
-      if (boolSel) boolSel.classList.add("hidden");
-      if (valInput) {
-        valInput.classList.remove("hidden");
-        valInput.placeholder = '{"key": "value"}';
-        valInput.value = "";
-      }
-      bar.classList.remove("hidden");
-      valInput?.focus();
-    } else if (target.mode === "jsonl_append") {
-      if (title) title.textContent = "Append JSONL line";
+    updateInsertBarTitle(target);
+
+    if (target.mode === "jsonl_after" || target.mode === "jsonl_append") {
       if (keyInput) keyInput.classList.add("hidden");
       if (typeSel) typeSel.classList.add("hidden");
       if (boolSel) boolSel.classList.add("hidden");
@@ -1725,11 +2040,6 @@
       valInput?.focus();
     } else {
       const isObj = target.parentKind === "object";
-      if (title) {
-        title.textContent = isObj
-          ? `Insert into ${target.label || "object"}`
-          : `Append to ${target.label || "array"}`;
-      }
       if (keyInput) {
         keyInput.classList.toggle("hidden", !isObj);
         keyInput.value = "";
@@ -1741,7 +2051,7 @@
       if (boolSel) boolSel.classList.add("hidden");
       if (valInput) {
         valInput.classList.remove("hidden");
-        valInput.placeholder = "Value";
+        valInput.placeholder = tStr("caeljson.inspector.value_placeholder", "Value");
         valInput.value = "";
       }
       bar.classList.remove("hidden");
@@ -1777,7 +2087,7 @@
     const pop = document.createElement("div");
     pop.className = "cael-popover popover cael-menu-popover cj-context-menu";
     pop.setAttribute("role", "menu");
-    pop.setAttribute("aria-label", "Node actions");
+    pop.setAttribute("aria-label", tStr("caeljson.a11y.node_actions", "Node actions"));
 
     const isJsonl = state.summary.mode === "jsonl";
     const editable =
@@ -1786,20 +2096,28 @@
 
     if (isJsonl) {
       if (editable) {
-        items.push({ label: "Edit Line", onClick: () => requestInlineEdit(row, "value") });
         items.push({
-          label: "Insert Line Below…",
+          label: tStr("caeljson.context.edit_line", "Edit Line"),
+          onClick: () => requestInlineEdit(row, "value"),
+        });
+        items.push({
+          label: tStr("caeljson.context.insert_line_below", "Insert Line Below…"),
           onClick: () => openInsertBar({ mode: "jsonl_after", lineIdx: row.id }),
         });
         items.push({
-          label: "Append Line…",
+          label: tStr("caeljson.context.append_line", "Append Line…"),
           onClick: () => openInsertBar({ mode: "jsonl_append" }),
         });
         items.push({
-          label: "Delete Line",
+          label: tStr("caeljson.context.delete_line", "Delete Line"),
           onClick: () => {
             if (state.rawDirtyLocal) {
-              showEditError("Apply pending Raw editor changes before deleting.");
+              showEditError(
+                tStr(
+                  "caeljson.editor.err_apply_raw_delete",
+                  "Apply pending Raw editor changes before deleting.",
+                ),
+              );
               return;
             }
             postIpc("delete_jsonl_line", {
@@ -1815,7 +2133,10 @@
     } else {
       if (editable && (row.kind === "object" || row.kind === "array")) {
         items.push({
-          label: row.kind === "object" ? "Insert Property…" : "Append Item…",
+          label:
+            row.kind === "object"
+              ? tStr("caeljson.context.insert_property", "Insert Property…")
+              : tStr("caeljson.context.append_item", "Append Item…"),
           onClick: () =>
             openInsertBar({
               mode: "json",
@@ -1828,28 +2149,41 @@
       if (editable && row.parent_id !== null && row.parent_id !== undefined) {
         items.push({
           label:
-            row.parent_kind === "object" ? "Insert Sibling Property…" : "Append Sibling Item…",
+            row.parent_kind === "object"
+              ? tStr("caeljson.context.insert_sibling_property", "Insert Sibling Property…")
+              : tStr("caeljson.context.append_sibling_item", "Append Sibling Item…"),
           onClick: () =>
             openInsertBar({
               mode: "json",
               parentId: row.parent_id,
               parentKind: row.parent_kind,
-              label: "parent",
+              label: tStr("caeljson.context.parent_fallback", "parent"),
             }),
         });
       }
       if (editable && row.kind !== "object" && row.kind !== "array") {
-        items.push({ label: "Edit Value", onClick: () => requestInlineEdit(row, "value") });
+        items.push({
+          label: tStr("caeljson.context.edit_value", "Edit Value"),
+          onClick: () => requestInlineEdit(row, "value"),
+        });
       }
       if (editable && row.has_key) {
-        items.push({ label: "Rename Key", onClick: () => requestInlineEdit(row, "key") });
+        items.push({
+          label: tStr("caeljson.context.rename_key", "Rename Key"),
+          onClick: () => requestInlineEdit(row, "key"),
+        });
       }
       if (editable && row.parent_id !== null && row.parent_id !== undefined) {
         items.push({
-          label: "Delete Node",
+          label: tStr("caeljson.context.delete_node", "Delete Node"),
           onClick: () => {
             if (state.rawDirtyLocal) {
-              showEditError("Apply pending Raw editor changes before deleting.");
+              showEditError(
+                tStr(
+                  "caeljson.editor.err_apply_raw_delete",
+                  "Apply pending Raw editor changes before deleting.",
+                ),
+              );
               return;
             }
             postIpc("delete_node", {
@@ -1865,7 +2199,7 @@
     }
 
     items.push({
-      label: "Copy Value",
+      label: tStr("caeljson.menu.copy_value", "Copy Value"),
       onClick: () =>
         postIpc("copy_item", {
           doc_version: state.docVersion,
@@ -1874,7 +2208,7 @@
         }),
     });
     items.push({
-      label: "Copy JSONPath",
+      label: tStr("caeljson.menu.copy_jsonpath", "Copy JSONPath"),
       onClick: () =>
         postIpc("copy_item", {
           doc_version: state.docVersion,
@@ -1883,7 +2217,7 @@
         }),
     });
     items.push({
-      label: "Copy Pretty JSON",
+      label: tStr("caeljson.menu.copy_pretty_json", "Copy Pretty JSON"),
       onClick: () =>
         postIpc("copy_item", {
           doc_version: state.docVersion,
@@ -2011,7 +2345,12 @@
         tw.type = "button";
         tw.className = "cj-twist";
         tw.tabIndex = -1;
-        tw.setAttribute("aria-label", row.expanded ? "Collapse node" : "Expand node");
+        tw.setAttribute(
+          "aria-label",
+          row.expanded
+            ? tStr("caeljson.a11y.collapse_node", "Collapse node")
+            : tStr("caeljson.a11y.expand_node", "Expand node"),
+        );
         tw.setAttribute("aria-expanded", row.expanded ? "true" : "false");
         const icons = window.CaelUI?.ICONS;
         if (icons) {
@@ -2056,12 +2395,12 @@
       if (row.is_opaque_capped) {
         const b = document.createElement("span");
         b.className = "cj-badge cj-badge-warn";
-        b.textContent = "capped";
+        b.textContent = tStr("caeljson.inspector.badge_capped", "capped");
         div.appendChild(b);
       } else if (row.has_bidi) {
         const b = document.createElement("span");
         b.className = "cj-badge cj-badge-warn";
-        b.textContent = "BiDi";
+        b.textContent = tStr("caeljson.inspector.badge_bidi", "BiDi");
         div.appendChild(b);
       }
 
@@ -2233,17 +2572,30 @@
     if (!cnt) return;
     const total = state.searchHits.length;
     if (total === 0) {
-      cnt.textContent = el("find-input")?.value.trim() ? "0/0" : "";
+      cnt.textContent = el("find-input")?.value.trim()
+        ? `${formatNumber(0)}/${formatNumber(0)}`
+        : "";
       if (prevBtn) prevBtn.disabled = true;
       if (nextBtn) nextBtn.disabled = true;
       return;
     }
-    const suffix = state.searchCountCapped
-      ? ` of ${state.searchTotal.toLocaleString()}+`
-      : state.searchTotal > total
-        ? ` of ${state.searchTotal.toLocaleString()}`
-        : "";
-    cnt.textContent = `${state.searchHitIdx + 1}/${total}${suffix}`;
+    const currentStr = formatNumber(state.searchHitIdx + 1);
+    const visibleStr = formatNumber(total);
+    if (state.searchCountCapped) {
+      cnt.textContent = tStr("caeljson.find.of_total_capped", "{current}/{visible} of {total}+", {
+        current: currentStr,
+        visible: visibleStr,
+        total: formatNumber(state.searchTotal),
+      });
+    } else if (state.searchTotal > total) {
+      cnt.textContent = tStr("caeljson.find.of_total", "{current}/{visible} of {total}", {
+        current: currentStr,
+        visible: visibleStr,
+        total: formatNumber(state.searchTotal),
+      });
+    } else {
+      cnt.textContent = `${currentStr}/${visibleStr}`;
+    }
     if (prevBtn) prevBtn.disabled = false;
     if (nextBtn) nextBtn.disabled = false;
   }
@@ -2280,7 +2632,7 @@
       });
       return;
     }
-    setProgress(true, `Searching for “${query.trim()}”…`);
+    setProgress(true, "searching", query.trim());
     postIpc("search", {
       doc_version: state.docVersion,
       query_id: qid,
@@ -2381,171 +2733,361 @@
     }, 5000);
   }
 
-  function openPreferences() {
+  function makePrefRow(labelText, controlEl, labelForId = "") {
+    const row = document.createElement("div");
+    row.className = "pop-row";
+    if (labelText) {
+      const lbl = labelForId ? document.createElement("label") : document.createElement("div");
+      lbl.className = "pop-label";
+      if (labelForId) lbl.setAttribute("for", labelForId);
+      lbl.textContent = labelText;
+      row.appendChild(lbl);
+    }
+    if (controlEl) row.appendChild(controlEl);
+    return row;
+  }
+
+  function makePrefCheck(id, checked, labelText, onChange) {
+    const lbl = document.createElement("label");
+    lbl.className = "pop-check";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.id = id;
+    cb.checked = Boolean(checked);
+    cb.addEventListener("change", () => onChange(cb.checked));
+    const span = document.createElement("span");
+    span.textContent = labelText;
+    lbl.appendChild(cb);
+    lbl.appendChild(span);
+    return lbl;
+  }
+
+  function openPreferences(activeTab, preserveFocus) {
     if (!window.CaelUI) return;
-    const esc = window.CaelUI.escapeHtml;
+    const UI = window.CaelUI;
+    const i18nPayload =
+      (I18n && typeof I18n.getPayload === "function" ? I18n.getPayload() : null) ||
+      state.boot.i18n ||
+      {};
     const themes = Array.isArray(state.boot.themes) ? state.boot.themes : [];
-    const themeOptions = themes
-      .map(
-        (t) =>
-          `<option value="${esc(t.id)}"${t.id === state.boot.color_theme ? " selected" : ""}>${esc(t.name)}${t.is_user ? " (User)" : ""}</option>`,
-      )
-      .join("");
 
     const categories = [
       {
         id: "appearance",
-        label: "Appearance",
-        html: `
-          <div class="pop-row">
-            <div class="pop-label">Theme Mode</div>
-            <div class="seg-group three">
-              <button type="button" class="seg-btn ${state.boot.theme_mode === "system" ? "active cael-active" : ""}" data-pref-mode="system">System</button>
-              <button type="button" class="seg-btn ${state.boot.theme_mode === "light" ? "active cael-active" : ""}" data-pref-mode="light">Light</button>
-              <button type="button" class="seg-btn ${state.boot.theme_mode === "dark" ? "active cael-active" : ""}" data-pref-mode="dark">Dark</button>
-            </div>
-          </div>
-          <div class="pop-row">
-            <label class="pop-label" for="pref-color-theme">Color Theme</label>
-            <select class="pop-select" id="pref-color-theme">${themeOptions}</select>
-          </div>
-          <div class="pop-row">
-            <label class="pop-check"><input type="checkbox" id="pref-boost-contrast"${state.boot.boost_contrast ? " checked" : ""}><span>Boost UI contrast (WCAG 2.1 AA)</span></label>
-            <label class="pop-check"><input type="checkbox" id="pref-backdrop-blur"${state.boot.backdrop_blur ? " checked" : ""}><span>Enable modal backdrop blur</span></label>
-            ${state.boot.is_windows ? `<label class="pop-check"><input type="checkbox" id="pref-titlebar-color"${state.boot.match_titlebar_color ? " checked" : ""}><span>Match window titlebar color</span></label>` : ""}
-            ${state.boot.is_windows ? `<label class="pop-check"><input type="checkbox" id="pref-mica"${state.boot.mica_backdrop ? " checked" : ""}><span>Enable Windows Mica backdrop</span></label>` : ""}
-          </div>
-          <div class="pop-row">
-            <label class="pop-label" for="pref-font-size">Viewer Font Size (${state.boot.font_size}px)</label>
-            <input id="pref-font-size" type="range" min="10" max="24" step="1" value="${state.boot.font_size}">
-          </div>
-          <div class="pop-row">
-            <label class="pop-label" for="pref-indent-size">Pretty JSON Indent (${state.boot.indent_size} spaces)</label>
-            <input id="pref-indent-size" type="range" min="2" max="8" step="2" value="${state.boot.indent_size}">
-          </div>
-        `,
-        onMount: (panel, ctx) => {
-          panel.querySelectorAll("[data-pref-mode]").forEach((btn) => {
+        label: tStr("caeljson.prefs.cat_appearance", "Appearance"),
+        render: (panel, ctx) => {
+          panel.textContent = "";
+
+          const seg = document.createElement("div");
+          seg.className = "seg-group three";
+          [
+            ["system", tStr("common.toolbar.theme_system", "System")],
+            ["light", tStr("common.toolbar.theme_light", "Light")],
+            ["dark", tStr("common.toolbar.theme_dark", "Dark")],
+          ].forEach(([modeId, modeLabel]) => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className =
+              state.boot.theme_mode === modeId ? "seg-btn active cael-active" : "seg-btn";
+            btn.setAttribute("data-pref-mode", modeId);
+            btn.textContent = modeLabel;
             btn.addEventListener("click", () => {
-              const mode = btn.getAttribute("data-pref-mode");
-              postIpc("set_theme_mode", { mode });
-              state.boot.theme_mode = mode;
+              postIpc("set_theme_mode", { mode: modeId });
+              state.boot.theme_mode = modeId;
               ctx.rerender();
             });
+            seg.appendChild(btn);
           });
-          panel.querySelector("#pref-color-theme")?.addEventListener("change", (e) => {
+          panel.appendChild(makePrefRow(tStr("caeljson.prefs.theme_mode", "Theme Mode"), seg));
+
+          const themeSel = document.createElement("select");
+          themeSel.className = "pop-select";
+          themeSel.id = "pref-color-theme";
+          const orderedThemes =
+            typeof UI.orderThemes === "function" ? UI.orderThemes(themes) : themes;
+          orderedThemes.forEach((t) => {
+            const opt = document.createElement("option");
+            opt.value = t.id;
+            const label =
+              typeof UI.themeDisplayName === "function"
+                ? UI.themeDisplayName(t)
+                : String(t.name || t.id || "");
+            opt.textContent = t.is_user
+              ? tStr("caeljson.prefs.user_theme_suffix", "{name} (User)", { name: label })
+              : label;
+            if (t.id === state.boot.color_theme) opt.selected = true;
+            themeSel.appendChild(opt);
+          });
+          themeSel.addEventListener("change", (e) => {
             postIpc("set_color_theme", { id: e.target.value });
           });
-          panel.querySelector("#pref-boost-contrast")?.addEventListener("change", (e) => {
-            postIpc("set_pref", { key: "boost_contrast", value: e.target.checked });
-          });
-          panel.querySelector("#pref-backdrop-blur")?.addEventListener("change", (e) => {
-            postIpc("set_pref", { key: "backdrop_blur", value: e.target.checked });
-          });
-          panel.querySelector("#pref-titlebar-color")?.addEventListener("change", (e) => {
-            postIpc("set_pref", { key: "match_titlebar_color", value: e.target.checked });
-          });
-          panel.querySelector("#pref-mica")?.addEventListener("change", (e) => {
-            postIpc("set_pref", { key: "mica_backdrop", value: e.target.checked });
-          });
-          panel.querySelector("#pref-font-size")?.addEventListener("change", (e) => {
+          panel.appendChild(
+            makePrefRow(
+              tStr("caeljson.prefs.color_theme", "Color Theme"),
+              themeSel,
+              "pref-color-theme",
+            ),
+          );
+
+          const checksRow = document.createElement("div");
+          checksRow.className = "pop-row";
+          checksRow.appendChild(
+            makePrefCheck(
+              "pref-boost-contrast",
+              state.boot.boost_contrast,
+              tStr("caeljson.prefs.boost_contrast", "Boost UI contrast (WCAG 2.1 AA)"),
+              (checked) => postIpc("set_pref", { key: "boost_contrast", value: checked }),
+            ),
+          );
+          checksRow.appendChild(
+            makePrefCheck(
+              "pref-backdrop-blur",
+              state.boot.backdrop_blur,
+              tStr("caeljson.prefs.backdrop_blur", "Enable modal backdrop blur"),
+              (checked) => postIpc("set_pref", { key: "backdrop_blur", value: checked }),
+            ),
+          );
+          if (state.boot.is_windows) {
+            checksRow.appendChild(
+              makePrefCheck(
+                "pref-titlebar-color",
+                state.boot.match_titlebar_color,
+                tStr("caeljson.prefs.match_titlebar", "Match window titlebar color"),
+                (checked) => postIpc("set_pref", { key: "match_titlebar_color", value: checked }),
+              ),
+            );
+            checksRow.appendChild(
+              makePrefCheck(
+                "pref-mica",
+                state.boot.mica_backdrop,
+                tStr("caeljson.prefs.mica_backdrop", "Enable Windows Mica backdrop"),
+                (checked) => postIpc("set_pref", { key: "mica_backdrop", value: checked }),
+              ),
+            );
+          }
+          panel.appendChild(checksRow);
+
+          const fontInput = document.createElement("input");
+          fontInput.id = "pref-font-size";
+          fontInput.type = "range";
+          fontInput.min = "10";
+          fontInput.max = "24";
+          fontInput.step = "1";
+          fontInput.value = String(state.boot.font_size);
+          fontInput.addEventListener("change", (e) => {
             postIpc("set_pref", { key: "font_size", value: Number(e.target.value) });
           });
-          panel.querySelector("#pref-indent-size")?.addEventListener("change", (e) => {
+          panel.appendChild(
+            makePrefRow(
+              tStr("caeljson.prefs.font_size", "Viewer Font Size ({size}px)", {
+                size: formatNumber(state.boot.font_size),
+              }),
+              fontInput,
+              "pref-font-size",
+            ),
+          );
+
+          const indentInput = document.createElement("input");
+          indentInput.id = "pref-indent-size";
+          indentInput.type = "range";
+          indentInput.min = "2";
+          indentInput.max = "8";
+          indentInput.step = "2";
+          indentInput.value = String(state.boot.indent_size);
+          indentInput.addEventListener("change", (e) => {
             postIpc("set_pref", { key: "indent_size", value: Number(e.target.value) });
           });
+          panel.appendChild(
+            makePrefRow(
+              tStr("caeljson.prefs.indent_size", "Pretty JSON Indent ({size} spaces)", {
+                size: formatNumber(state.boot.indent_size),
+              }),
+              indentInput,
+              "pref-indent-size",
+            ),
+          );
         },
       },
+      UI.buildLanguagePrefsCategory({
+        configLanguage: i18nPayload.config_language,
+        activeLocale: i18nPayload.active_locale,
+        systemLocale: i18nPayload.system_locale,
+        availableLocales: i18nPayload.available_locales,
+        localesDirDisplay: i18nPayload.locales_dir_display,
+        sharedLocalesDirDisplay: i18nPayload.shared_locales_dir_display,
+        loadWarnings: i18nPayload.load_warnings,
+        onChange: (language) => postIpc("set_language", { language }),
+        onReload: () => postIpc("reload_locales"),
+        onOpenFolder: () => postIpc("open_locales_folder"),
+        onExportTemplate: () => postIpc("export_locale_template", { mode: "english" }),
+        onExportCurrent: () => postIpc("export_locale_template", { mode: "current" }),
+      }),
       {
         id: "formatting",
-        label: "Formatting",
-        html: `
-          <div class="pop-row">
-            <label class="pop-label" for="pref-open-format">Open JSON As</label>
-            <select class="pop-select" id="pref-open-format">
-              <option value="pretty"${(state.boot.open_format || "pretty") === "pretty" ? " selected" : ""}>Pretty (Default)</option>
-              <option value="original"${state.boot.open_format === "original" ? " selected" : ""}>Original</option>
-              <option value="minified"${state.boot.open_format === "minified" ? " selected" : ""}>Minified</option>
-            </select>
-          </div>
-          <div class="pop-row">
-            <label class="pop-label" for="pref-save-format">Save JSON As</label>
-            <select class="pop-select" id="pref-save-format">
-              <option value="original"${(state.boot.save_format || "original") === "original" ? " selected" : ""}>Original (Default)</option>
-              <option value="pretty"${state.boot.save_format === "pretty" ? " selected" : ""}>Pretty</option>
-              <option value="minified"${state.boot.save_format === "minified" ? " selected" : ""}>Minified</option>
-            </select>
-          </div>
-          <div class="pop-row">
-            <p class="menu-caption">Applies to editable JSON files (≤ 25 MiB). Large, read-only, malformed, and JSONL files always open untouched. Clicking Pretty or Minify explicitly overrides the Save format for the current document until saved.</p>
-          </div>
-        `,
-        onMount: (panel) => {
-          panel.querySelector("#pref-open-format")?.addEventListener("change", (e) => {
+        label: tStr("caeljson.prefs.cat_formatting", "Formatting"),
+        render: (panel) => {
+          panel.textContent = "";
+
+          const openSel = document.createElement("select");
+          openSel.className = "pop-select";
+          openSel.id = "pref-open-format";
+          const curOpen = state.boot.open_format || "pretty";
+          [
+            ["pretty", tStr("caeljson.prefs.format_pretty_default", "Pretty (Default)")],
+            ["original", tStr("caeljson.prefs.format_original", "Original")],
+            ["minified", tStr("caeljson.prefs.format_minified", "Minified")],
+          ].forEach(([val, lbl]) => {
+            const opt = document.createElement("option");
+            opt.value = val;
+            opt.textContent = lbl;
+            if (curOpen === val) opt.selected = true;
+            openSel.appendChild(opt);
+          });
+          openSel.addEventListener("change", (e) => {
             state.boot.open_format = e.target.value;
             postIpc("set_pref", { key: "open_format", value: e.target.value });
           });
-          panel.querySelector("#pref-save-format")?.addEventListener("change", (e) => {
+          panel.appendChild(
+            makePrefRow(
+              tStr("caeljson.prefs.open_format", "Open JSON As"),
+              openSel,
+              "pref-open-format",
+            ),
+          );
+
+          const saveSel = document.createElement("select");
+          saveSel.className = "pop-select";
+          saveSel.id = "pref-save-format";
+          const curSave = state.boot.save_format || "original";
+          [
+            ["original", tStr("caeljson.prefs.format_original_default", "Original (Default)")],
+            ["pretty", tStr("caeljson.prefs.format_pretty", "Pretty")],
+            ["minified", tStr("caeljson.prefs.format_minified", "Minified")],
+          ].forEach(([val, lbl]) => {
+            const opt = document.createElement("option");
+            opt.value = val;
+            opt.textContent = lbl;
+            if (curSave === val) opt.selected = true;
+            saveSel.appendChild(opt);
+          });
+          saveSel.addEventListener("change", (e) => {
             state.boot.save_format = e.target.value;
             postIpc("set_pref", { key: "save_format", value: e.target.value });
           });
+          panel.appendChild(
+            makePrefRow(
+              tStr("caeljson.prefs.save_format", "Save JSON As"),
+              saveSel,
+              "pref-save-format",
+            ),
+          );
+
+          const noteRow = document.createElement("div");
+          noteRow.className = "pop-row";
+          const note = document.createElement("p");
+          note.className = "menu-caption";
+          note.textContent = tStr(
+            "caeljson.prefs.format_note",
+            "Applies to editable JSON files (≤ 25 MiB). Large, read-only, malformed, and JSONL files always open untouched. Clicking Pretty or Minify explicitly overrides the Save format for the current document until saved.",
+          );
+          noteRow.appendChild(note);
+          panel.appendChild(noteRow);
         },
       },
       {
         id: "performance",
-        label: "Performance",
-        html: `
-          <div class="pop-row">
-            <label class="pop-check"><input type="checkbox" id="pref-ram"${state.boot.show_memory_metrics ? " checked" : ""}><span>Show RAM usage in status bar (opt-in)</span></label>
-            <label class="pop-check"><input type="checkbox" id="pref-gpu"${state.boot.gpu_acceleration ? " checked" : ""}><span>Enable GPU acceleration (applies on restart)</span></label>
-          </div>
-        `,
-        onMount: (panel) => {
-          panel.querySelector("#pref-ram")?.addEventListener("change", (e) => {
-            postIpc("set_pref", { key: "show_memory_metrics", value: e.target.checked });
-          });
-          panel.querySelector("#pref-gpu")?.addEventListener("change", (e) => {
-            postIpc("set_pref", { key: "gpu_acceleration", value: e.target.checked });
-          });
+        label: tStr("caeljson.prefs.cat_performance", "Performance"),
+        render: (panel) => {
+          panel.textContent = "";
+          const checksRow = document.createElement("div");
+          checksRow.className = "pop-row";
+          checksRow.appendChild(
+            makePrefCheck(
+              "pref-ram",
+              state.boot.show_memory_metrics,
+              tStr("caeljson.prefs.show_ram", "Show RAM usage in status bar (opt-in)"),
+              (checked) => postIpc("set_pref", { key: "show_memory_metrics", value: checked }),
+            ),
+          );
+          checksRow.appendChild(
+            makePrefCheck(
+              "pref-gpu",
+              state.boot.gpu_acceleration,
+              tStr("caeljson.prefs.gpu_accel", "Enable GPU acceleration (applies on restart)"),
+              (checked) => postIpc("set_pref", { key: "gpu_acceleration", value: checked }),
+            ),
+          );
+          panel.appendChild(checksRow);
         },
       },
       {
         id: "desktop",
-        label: "Desktop",
-        html: `
-          <div class="pop-row">
-            <div class="pop-label">File Associations (.json, .jsonl, .ndjson)</div>
-            <div class="cj-copy-actions">
-              <button class="about-btn" id="pref-register" type="button">Register Per-User</button>
-              <button class="about-btn" id="pref-unregister" type="button">Unregister</button>
-            </div>
-          </div>
-          <div class="pop-row">
-            <div class="pop-label">Storage &amp; History</div>
-            <div class="cj-copy-actions">
-              <button class="about-btn" id="pref-open-config" type="button">Open Config Folder</button>
-              <button class="about-btn" id="pref-clear-recent" type="button">Clear Recent Files</button>
-            </div>
-          </div>
-        `,
-        onMount: (panel) => {
-          panel.querySelector("#pref-register")?.addEventListener("click", () => {
-            postIpc("register_assoc");
-          });
-          panel.querySelector("#pref-unregister")?.addEventListener("click", () => {
-            postIpc("unregister_assoc");
-          });
-          panel.querySelector("#pref-open-config")?.addEventListener("click", () => {
-            postIpc("open_config_folder");
-          });
-          panel.querySelector("#pref-clear-recent")?.addEventListener("click", () => {
-            postIpc("clear_recent_files");
-          });
+        label: tStr("caeljson.prefs.cat_desktop", "Desktop"),
+        render: (panel) => {
+          panel.textContent = "";
+
+          const assocRow = document.createElement("div");
+          assocRow.className = "pop-row";
+          const assocLabel = document.createElement("div");
+          assocLabel.className = "pop-label";
+          appendTextWithLtrExtIsolates(
+            assocLabel,
+            tStr("caeljson.prefs.file_assoc", "File Associations (.json, .jsonl, .ndjson)"),
+          );
+          assocRow.appendChild(assocLabel);
+          const assocBtns = document.createElement("div");
+          assocBtns.className = "cj-copy-actions";
+          const regBtn = document.createElement("button");
+          regBtn.type = "button";
+          regBtn.className = "about-btn";
+          regBtn.id = "pref-register";
+          regBtn.textContent = tStr("caeljson.prefs.register_per_user", "Register Per-User");
+          regBtn.addEventListener("click", () => postIpc("register_assoc"));
+          const unregBtn = document.createElement("button");
+          unregBtn.type = "button";
+          unregBtn.className = "about-btn";
+          unregBtn.id = "pref-unregister";
+          unregBtn.textContent = tStr("caeljson.prefs.unregister", "Unregister");
+          unregBtn.addEventListener("click", () => postIpc("unregister_assoc"));
+          assocBtns.appendChild(regBtn);
+          assocBtns.appendChild(unregBtn);
+          assocRow.appendChild(assocBtns);
+          panel.appendChild(assocRow);
+
+          const storageRow = document.createElement("div");
+          storageRow.className = "pop-row";
+          const storageLabel = document.createElement("div");
+          storageLabel.className = "pop-label";
+          storageLabel.textContent = tStr("caeljson.prefs.storage_history", "Storage & History");
+          storageRow.appendChild(storageLabel);
+          const storageBtns = document.createElement("div");
+          storageBtns.className = "cj-copy-actions";
+          const cfgBtn = document.createElement("button");
+          cfgBtn.type = "button";
+          cfgBtn.className = "about-btn";
+          cfgBtn.id = "pref-open-config";
+          cfgBtn.textContent = tStr("caeljson.prefs.open_config_folder", "Open Config Folder");
+          cfgBtn.addEventListener("click", () => postIpc("open_config_folder"));
+          const clearBtn = document.createElement("button");
+          clearBtn.type = "button";
+          clearBtn.className = "about-btn";
+          clearBtn.id = "pref-clear-recent";
+          clearBtn.textContent = tStr("caeljson.menu.clear_recent", "Clear Recent Files");
+          clearBtn.addEventListener("click", () => postIpc("clear_recent_files"));
+          storageBtns.appendChild(cfgBtn);
+          storageBtns.appendChild(clearBtn);
+          storageRow.appendChild(storageBtns);
+          panel.appendChild(storageRow);
         },
       },
     ];
 
-    window.CaelUI.openPrefsModal({ title: "Preferences", categories });
+    UI.openPrefsModal({
+      title: tStr("common.prefs.title", "Preferences"),
+      categories,
+      activeTab,
+      preserveFocus: preserveFocus === true,
+    });
   }
 
   function openAbout() {
@@ -2553,7 +3095,7 @@
     window.CaelUI.openAboutModal({
       name: state.boot.app_name || "CaelJSON",
       version: state.boot.version || "0.1.0",
-      description: state.boot.description || "",
+      description: tStr("caeljson.app.description", state.boot.description || ""),
       repoUrl: state.boot.repo_url,
       licenseUrl: state.boot.license_url,
       iconUrl: "/icon-128.png",
@@ -2568,112 +3110,115 @@
 
   function openPalette() {
     if (!window.CaelUI) return;
+    const UI = window.CaelUI;
+    const cmdBadge = tStr("common.palette.badge_cmd", "Cmd");
+    const themeBadge = tStr("caeljson.palette.badge_theme", "Theme");
     const items = [
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "New File",
+        title: tStr("caeljson.menu.new_file", "New File"),
         sub: "Ctrl+N",
         run: () => postIpc("new_document"),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Open File…",
+        title: tStr("caeljson.menu.open_file_ellipsis", "Open File…"),
         sub: "Ctrl+O",
         run: () => postIpc("open_dialog"),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Save",
+        title: tStr("caeljson.menu.save", "Save"),
         sub: "Ctrl+S",
         run: () => requestSave(false),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Save As…",
+        title: tStr("caeljson.menu.save_as_ellipsis", "Save As…"),
         sub: "Ctrl+Shift+S",
         run: () => requestSave(true),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Undo",
+        title: tStr("caeljson.menu.undo", "Undo"),
         sub: "Ctrl+Z",
         run: () => requestUndo(),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Redo",
+        title: tStr("caeljson.menu.redo", "Redo"),
         sub: "Ctrl+Y",
         run: () => requestRedo(),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Pretty JSON / Compact JSONL Lines",
-        sub: "Edit",
+        title: tStr("caeljson.palette.pretty_or_compact", "Pretty JSON / Compact JSONL Lines"),
+        sub: tStr("caeljson.palette.sub_edit", "Edit"),
         run: () => requestFormat(false),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Minify JSON",
-        sub: "Edit",
+        title: tStr("caeljson.menu.minify_json", "Minify JSON"),
+        sub: tStr("caeljson.palette.sub_edit", "Edit"),
         run: () => requestFormat(true),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Switch to Tree View",
-        sub: "View",
+        title: tStr("caeljson.palette.switch_tree", "Switch to Tree View"),
+        sub: tStr("caeljson.palette.sub_view", "View"),
         run: () => setViewMode("tree"),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Switch to Split View",
-        sub: "View",
+        title: tStr("caeljson.palette.switch_split", "Switch to Split View"),
+        sub: tStr("caeljson.palette.sub_view", "View"),
         run: () => setViewMode("split"),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Switch to Raw Editor View",
-        sub: "View",
+        title: tStr("caeljson.palette.switch_raw", "Switch to Raw Editor View"),
+        sub: tStr("caeljson.palette.sub_view", "View"),
         run: () => setViewMode("raw"),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Reload File",
+        title: tStr("caeljson.palette.reload_file", "Reload File"),
         sub: "Ctrl+R / F5",
         run: () => {
           if (state.summary) postIpc("reload", { doc_version: state.docVersion });
         },
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Find Keys, Paths, or Values",
+        title: tStr("caeljson.palette.find_keys", "Find Keys, Paths, or Values"),
         sub: "Ctrl+F",
         run: () => openFindBar(),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Toggle Inspector Panel",
-        sub: "View",
+        title: tStr("caeljson.palette.toggle_inspector", "Toggle Inspector Panel"),
+        sub: tStr("caeljson.palette.sub_view", "View"),
         run: () => toggleInspector(),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Expand All",
-        sub: "JSON mode",
+        title: tStr("caeljson.menu.expand_all", "Expand All"),
+        sub: tStr("caeljson.palette.sub_json_mode", "JSON mode"),
         run: () => {
           if (state.summary && state.summary.mode === "json") {
             postIpc("expand_shallow", {
@@ -2686,10 +3231,10 @@
         },
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Expand Shallow (2 levels)",
-        sub: "JSON mode",
+        title: tStr("caeljson.palette.expand_shallow", "Expand Shallow (2 levels)"),
+        sub: tStr("caeljson.palette.sub_json_mode", "JSON mode"),
         run: () => {
           if (state.summary && state.summary.mode === "json") {
             postIpc("expand_shallow", {
@@ -2702,10 +3247,10 @@
         },
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Collapse All",
-        sub: "JSON mode",
+        title: tStr("caeljson.menu.collapse_all", "Collapse All"),
+        sub: tStr("caeljson.palette.sub_json_mode", "JSON mode"),
         run: () => {
           if (state.summary && state.summary.mode === "json") {
             postIpc("collapse_all", {
@@ -2717,88 +3262,96 @@
         },
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Zoom In",
+        title: tStr("caeljson.menu.zoom_in", "Zoom In"),
         sub: "Ctrl+=",
         run: () => setZoomPercent(getZoomPercent() + ZOOM_STEP),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Zoom Out",
+        title: tStr("caeljson.menu.zoom_out", "Zoom Out"),
         sub: "Ctrl+-",
         run: () => setZoomPercent(getZoomPercent() - ZOOM_STEP),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Reset Zoom (100%)",
+        title: tStr("caeljson.palette.reset_zoom_100", "Reset Zoom (100%)"),
         sub: "Ctrl+0",
         run: () => setZoomPercent(100),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Cycle Theme Mode (System / Light / Dark)",
+        title: tStr("caeljson.palette.cycle_theme", "Cycle Theme Mode (System / Light / Dark)"),
         sub: "Ctrl+Shift+T",
         run: () => postIpc("cycle_theme_mode"),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Toggle Always on Top",
+        title: tStr("caeljson.palette.toggle_pin", "Toggle Always on Top"),
         sub: "Ctrl+Shift+P",
         run: () => postIpc("toggle_always_on_top"),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Copy File Path",
-        sub: "Current file",
+        title: tStr("caeljson.menu.copy_file_path", "Copy File Path"),
+        sub: tStr("caeljson.palette.sub_current_file", "Current file"),
         run: () => {
           if (state.summary) postIpc("copy_file_path", { doc_version: state.docVersion });
         },
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
         title: revealLabel(),
-        sub: "Current file",
+        sub: tStr("caeljson.palette.sub_current_file", "Current file"),
         run: () => postIpc("reveal_current_file"),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "Preferences…",
+        title: tStr("caeljson.menu.preferences", "Preferences…"),
         sub: "Ctrl+,",
         run: () => openPreferences(),
       },
       {
-        badge: "Cmd",
+        badge: cmdBadge,
         mode: "commands",
-        title: "About CaelJSON",
-        sub: "Version & updates",
+        title: tStr("caeljson.palette.about", "About CaelJSON"),
+        sub: tStr("caeljson.palette.sub_version_updates", "Version & updates"),
         run: () => openAbout(),
       },
     ];
 
     const themes = Array.isArray(state.boot.themes) ? state.boot.themes : [];
-    themes.forEach((t) => {
+    const orderedThemes = typeof UI.orderThemes === "function" ? UI.orderThemes(themes) : themes;
+    orderedThemes.forEach((t) => {
+      const baseLabel =
+        typeof UI.themeDisplayName === "function"
+          ? UI.themeDisplayName(t)
+          : String(t.name || t.id || "");
+      const displayLabel = t.is_user
+        ? tStr("caeljson.prefs.user_theme_suffix", "{name} (User)", { name: baseLabel })
+        : baseLabel;
       items.push({
-        badge: "Theme",
+        badge: themeBadge,
         mode: "themes",
-        title: t.name,
+        title: displayLabel,
         sub: t.id,
         run: () => postIpc("set_color_theme", { id: t.id }),
       });
     });
 
-    window.CaelUI.openCommandPalette({
-      placeholder: "Type to search commands or themes…",
+    UI.openCommandPalette({
+      placeholder: tStr("caeljson.palette.placeholder", "Type to search commands or themes…"),
       hints: [
-        { prefix: ">", label: "commands" },
-        { prefix: "@", label: "themes" },
+        { prefix: ">", label: tStr("common.palette.hint_commands", "commands") },
+        { prefix: "@", label: tStr("common.palette.hint_themes", "themes") },
       ],
       getItems: () => items,
     });
@@ -2807,7 +3360,11 @@
   function copyTextToClipboard(text, label) {
     const value = String(text ?? "");
     const notify = () => {
-      if (window.CaelUI) window.CaelUI.showToast(`${label} copied`);
+      if (window.CaelUI) {
+        window.CaelUI.showToast(
+          tStr("caeljson.toast.copied", "{label} copied", { label }),
+        );
+      }
     };
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
       navigator.clipboard.writeText(value).then(notify, () => fallbackCopy(value, notify));
@@ -2828,15 +3385,113 @@
       document.execCommand("copy");
       onDone();
     } catch (_err) {
-      if (window.CaelUI) window.CaelUI.showToast("Copy failed");
+      if (window.CaelUI) {
+        window.CaelUI.showToast(tStr("caeljson.toast.copy_failed", "Copy failed"));
+      }
     }
     document.body.removeChild(ta);
   }
 
+  function refreshRawPaneLocale() {
+    if (!state.rawMounted) return;
+    const editor = el("raw-editor");
+    if (editor) {
+      editor.setAttribute("aria-label", tStr("caeljson.a11y.raw_editor", "Raw JSON editor"));
+    }
+    const diagBar = el("raw-diag-bar");
+    if (diagBar) {
+      diagBar.dir = getActiveDir();
+    }
+    const jumpBtn = el("btn-raw-jump-err");
+    if (jumpBtn) {
+      jumpBtn.textContent = tStr("caeljson.editor.raw_go_to_error", "Go to Error");
+    }
+    const applyBtn = el("btn-raw-apply");
+    if (applyBtn) {
+      applyBtn.textContent = tStr("caeljson.editor.raw_apply_tree", "Apply to Tree");
+    }
+    if (!state.rawDiagHasEditError) {
+      updateRawDiagBar(state.rawLastDiagnostics);
+    }
+  }
+
+  function handleI18nUpdated(payload) {
+    if (!payload || typeof payload !== "object") return;
+    state.boot.i18n = payload;
+    if (I18n && typeof I18n.init === "function") {
+      I18n.init(payload);
+    }
+    if (I18n && typeof I18n.applyDom === "function") {
+      I18n.applyDom(document);
+    }
+    const nextLocale = I18n?.getLocale?.() || payload.active_locale || "en-US";
+    const nextDir = getActiveDir();
+    document.documentElement.lang = nextLocale;
+    document.documentElement.dir = nextDir;
+
+    state.boot.description = tStr("caeljson.app.description", state.boot.description || "");
+    syncDocumentTitle();
+    renderToolbar();
+    renderRecentFiles();
+    updateFindStatus();
+
+    if (state.progressActive) {
+      const text = el("work-progress-label");
+      if (text) {
+        text.textContent =
+          state.progressKind === "custom"
+            ? state.progressArg
+            : progressLabelForState(state.progressKind, state.progressArg);
+      }
+    }
+
+    const conflictBanner = el("conflict-banner");
+    if (conflictBanner && !conflictBanner.classList.contains("hidden")) {
+      showConflictBanner(state.conflictFileName);
+    }
+
+    refreshRawPaneLocale();
+    refreshInsertBarLocale();
+
+    if (state.summary) {
+      renderViewport();
+    }
+    if (state.currentInspect) {
+      renderInspector(state.currentInspect);
+    }
+    if (state.boot.show_memory_metrics && state.lastMemoryMetrics) {
+      const totalStr = formatBytes(state.lastMemoryMetrics.total_bytes);
+      state.lastMetricsText = tStr("caeljson.status.ram_label", "RAM {total}", {
+        total: totalStr,
+      });
+      state.lastMetricsTitle = tStr(
+        "caeljson.status.ram_tooltip",
+        "Host: {app} · WebView: {webview} ({procs} procs)",
+        {
+          app: formatBytes(state.lastMemoryMetrics.app_bytes),
+          webview: formatBytes(state.lastMemoryMetrics.webview_bytes),
+          procs: formatNumber(state.lastMemoryMetrics.webview_processes),
+        },
+      );
+    }
+    updateStatusBar();
+
+    const prefsModal = el("prefs-modal");
+    if (prefsModal && !prefsModal.classList.contains("hidden")) {
+      const activeTabBtn = prefsModal.querySelector(
+        ".prefs-nav-btn[aria-current='page'], .prefs-nav-btn.active",
+      );
+      const activeTab = activeTabBtn?.getAttribute("data-prefs-tab") || "language";
+      openPreferences(activeTab, true);
+    }
+  }
+
+  window.onI18nUpdated = handleI18nUpdated;
+
   // Public backend -> frontend event sink
   window.CaelJsonApp = {
     onLoading: (fileName) => {
-      setProgress(true, `Indexing ${fileName || "file"}…`);
+      setProgress(true, "indexing", fileName || "");
     },
     onDocumentLoaded: (payload) => {
       setProgress(false);
@@ -2904,7 +3559,10 @@
       }
       if (window.CaelUI) {
         window.CaelUI.announce(
-          `Loaded ${payload.summary.file_name} (${payload.summary.mode.toUpperCase()})`,
+          tStr("caeljson.status.loaded_announce", "Loaded {name} ({mode})", {
+            name: payload.summary.file_name,
+            mode: payload.summary.mode.toUpperCase(),
+          }),
         );
       }
     },
@@ -3072,25 +3730,38 @@
     },
     onClipboardText: (payload) => {
       if (!payload) return;
-      copyTextToClipboard(payload.text, payload.label || "Value");
+      copyTextToClipboard(
+        payload.text,
+        payload.label || tStr("caeljson.toast.label_value", "Value"),
+      );
     },
     onThemeUpdated: (payload) => {
       applyThemePayload(payload);
     },
+    onI18nUpdated: handleI18nUpdated,
     onRecentFiles: (files) => {
       state.boot.recent_files = Array.isArray(files) ? files : [];
       renderRecentFiles();
     },
     onMemoryMetrics: (m) => {
       if (!m || !state.boot.show_memory_metrics) return;
-      const text = `RAM ${formatBytes(m.total_bytes)}`;
-      const title = `Host: ${formatBytes(m.app_bytes)} · WebView: ${formatBytes(m.webview_bytes)} (${m.webview_processes} procs)`;
+      state.lastMemoryMetrics = m;
+      const totalStr = formatBytes(m.total_bytes);
+      const text = tStr("caeljson.status.ram_label", "RAM {total}", { total: totalStr });
+      const title = tStr(
+        "caeljson.status.ram_tooltip",
+        "Host: {app} · WebView: {webview} ({procs} procs)",
+        {
+          app: formatBytes(m.app_bytes),
+          webview: formatBytes(m.webview_bytes),
+          procs: formatNumber(m.webview_processes),
+        },
+      );
       state.lastMetricsText = text;
       state.lastMetricsTitle = title;
       const memEl = el("sb-metrics");
       if (memEl) {
-        memEl.textContent = text;
-        memEl.title = title;
+        renderMetricsElement(memEl, m);
       } else {
         updateStatusBar();
       }
@@ -3140,7 +3811,12 @@
     el("btn-rename-key")?.addEventListener("click", () => {
       if (!state.summary || state.selectedItemId === null) return;
       if (state.rawDirtyLocal) {
-        showEditError("Apply pending Raw editor changes before editing in the Inspector.");
+        showEditError(
+          tStr(
+            "caeljson.editor.err_apply_raw_inspector",
+            "Apply pending Raw editor changes before editing in the Inspector.",
+          ),
+        );
         return;
       }
       const keyInput = el("insp-key-input");
@@ -3157,7 +3833,12 @@
     el("btn-apply-val")?.addEventListener("click", () => {
       if (!state.summary || state.selectedItemId === null) return;
       if (state.rawDirtyLocal) {
-        showEditError("Apply pending Raw editor changes before editing in the Inspector.");
+        showEditError(
+          tStr(
+            "caeljson.editor.err_apply_raw_inspector",
+            "Apply pending Raw editor changes before editing in the Inspector.",
+          ),
+        );
         return;
       }
       const isJsonl = state.summary.mode === "jsonl";
@@ -3194,7 +3875,12 @@
     el("btn-add-child")?.addEventListener("click", () => {
       if (!state.summary || state.selectedItemId === null || !state.currentInspect) return;
       if (state.rawDirtyLocal) {
-        showEditError("Apply pending Raw editor changes before editing in the Inspector.");
+        showEditError(
+          tStr(
+            "caeljson.editor.err_apply_raw_inspector",
+            "Apply pending Raw editor changes before editing in the Inspector.",
+          ),
+        );
         return;
       }
       const isObj = state.currentInspect.kind === "object";
@@ -3232,7 +3918,12 @@
     el("btn-delete-node")?.addEventListener("click", () => {
       if (!state.summary || state.selectedItemId === null) return;
       if (state.rawDirtyLocal) {
-        showEditError("Apply pending Raw editor changes before editing in the Inspector.");
+        showEditError(
+          tStr(
+            "caeljson.editor.err_apply_raw_inspector",
+            "Apply pending Raw editor changes before editing in the Inspector.",
+          ),
+        );
         return;
       }
       postIpc("delete_node", {
@@ -3246,7 +3937,12 @@
     el("btn-jsonl-add-line")?.addEventListener("click", () => {
       if (!state.summary) return;
       if (state.rawDirtyLocal) {
-        showEditError("Apply pending Raw editor changes before editing in the Inspector.");
+        showEditError(
+          tStr(
+            "caeljson.editor.err_apply_raw_inspector",
+            "Apply pending Raw editor changes before editing in the Inspector.",
+          ),
+        );
         return;
       }
       const input = el("insp-jsonl-add-val");
@@ -3262,7 +3958,12 @@
     el("btn-jsonl-delete-line")?.addEventListener("click", () => {
       if (!state.summary || state.selectedItemId === null) return;
       if (state.rawDirtyLocal) {
-        showEditError("Apply pending Raw editor changes before editing in the Inspector.");
+        showEditError(
+          tStr(
+            "caeljson.editor.err_apply_raw_inspector",
+            "Apply pending Raw editor changes before editing in the Inspector.",
+          ),
+        );
         return;
       }
       postIpc("delete_jsonl_line", {
