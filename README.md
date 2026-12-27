@@ -53,9 +53,27 @@ CaelJSON treats every opened `.json`, `.jsonl`, and `.ndjson` file as untrusted 
 winget install Cael.CaelJSON
 ```
 
+### Localization
+
+CaelJSON embeds 5 seed locales built on `cael-kit` `v0.3.2`:
+
+- `en-US` — English (US, default base catalog)
+- `en-GB` — English (UK, sparse regional delta)
+- `ar` — Arabic (full RTL chrome layout mirroring and 6-form CLDR plurals, keeping the JSON tree, raw editor, and inspector value panes LTR)
+- `uk` — Ukrainian (4-form CLDR plurals)
+- `ja` — Japanese
+
+Open **Preferences → Language** (`Ctrl+,`) to switch languages live without restarting (or leave **System Default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caeljson-en-US.json` or the active locale) as a starting point for a custom translation.
+
+Place custom `<tag>.json` catalogs (named by canonical BCP 47 tag, e.g. `fr.json`) in either drop-in folder:
+
+- **App-specific:** `%APPDATA%\Cael\CaelJSON\locales\` (Windows) / `~/.config/cael/caeljson/locales/` (Linux)
+- **Shared publisher (all CaelApps):** `%APPDATA%\Cael\locales\` (Windows) / `~/.config/cael/locales/` (Linux)
+
 ### Data Locations
 - Settings & recent files: `%APPDATA%\Cael\CaelJSON\config.toml` (Windows) / `~/.config/cael/caeljson/config.toml` (Linux)
 - Custom themes & CSS overrides: `%APPDATA%\Cael\CaelJSON\themes\*.css` and `custom.css` (Windows) / `~/.config/cael/caeljson/themes/*.css` and `custom.css` (Linux)
+- Drop-in locale catalogs: `%APPDATA%\Cael\CaelJSON\locales\*.json` and shared `%APPDATA%\Cael\locales\*.json` (Windows) / `~/.config/cael/caeljson/locales/*.json` and shared `~/.config/cael/locales/*.json` (Linux)
 - WebView profile cache: `%LOCALAPPDATA%\Cael\CaelJSON\WebView2` (Windows) / `~/.local/share/cael/caeljson/WebKit` (Linux)
 
 ## Keyboard Shortcuts
