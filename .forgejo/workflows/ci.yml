@@ -161,7 +161,9 @@ jobs:
           fi
           # Skip symlink save test under Wine because Wine handles Windows symlinks differently;
           # it runs on real Windows (GitHub Actions) and Linux.
-          cargo test --target x86_64-pc-windows-gnu -- --skip test_atomic_save_rejects_symlinks
+          cargo test --target x86_64-pc-windows-gnu -- \
+            --skip ensure_safe_dir_rejects_symlink \
+            --skip test_atomic_save_rejects_symlinks
 
   audit:
     name: audit
