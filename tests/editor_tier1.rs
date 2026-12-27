@@ -105,7 +105,7 @@ fn test_atomic_save_preserves_bom_crlf_and_self_save_fingerprint() {
 }
 
 #[test]
-fn test_atomic_save_rejects_hostile_paths_and_symlinks() {
+fn test_atomic_save_rejects_hostile_paths() {
     assert!(
         normalize_save_as_path(Path::new(r"\\server\share\a.json"), Some(".json"), None).is_err()
     );
@@ -113,7 +113,10 @@ fn test_atomic_save_rejects_hostile_paths_and_symlinks() {
     assert!(normalize_save_as_path(Path::new("data.json:hidden"), Some(".json"), None).is_err());
     assert!(normalize_save_as_path(Path::new("CON.json"), Some(".json"), None).is_err());
     assert!(normalize_save_as_path(Path::new("NUL"), Some(".json"), None).is_err());
+}
 
+#[test]
+fn test_atomic_save_rejects_symlinks() {
     let dir = TempDir::new().expect("tempdir");
     let outside = TempDir::new().expect("outside tempdir");
     let real_file = outside.path().join("real.json");
@@ -141,7 +144,6 @@ fn test_atomic_save_rejects_hostile_paths_and_symlinks() {
         assert_eq!(std::fs::read(&real_file).unwrap(), b"{}");
     }
 
-    // Also assert same-directory symlink rejection whenever the OS reports it as a symlink.
     let local_file = dir.path().join("local.json");
     std::fs::write(&local_file, b"{}").expect("write local");
     let same_dir_link = dir.path().join("same_link.json");
@@ -151,9 +153,7 @@ fn test_atomic_save_rejects_hostile_paths_and_symlinks() {
     #[cfg(windows)]
     let same_created = std::os::windows::fs::symlink_file(&local_file, &same_dir_link).is_ok();
 
-    if same_created
-        && std::fs::symlink_metadata(&same_dir_link).is_ok_and(|m| m.file_type().is_symlink())
-    {
+    if same_created {
         let res = atomic_write_text(
             &same_dir_link,
             None,

@@ -154,7 +154,9 @@ jobs:
             WINEPATH="Z:$(printf '%s' "$dll_dir" | tr '/' '\\')"
             export WINEPATH
           fi
-          cargo test --target x86_64-pc-windows-gnu
+          # Skip symlink save test under Wine because Wine handles Windows symlinks differently;
+          # it runs on real Windows (GitHub Actions) and Linux.
+          cargo test --target x86_64-pc-windows-gnu -- --skip test_atomic_save_rejects_symlinks
 
   audit:
     name: audit
