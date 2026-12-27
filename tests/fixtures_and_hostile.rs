@@ -135,6 +135,7 @@ fn test_fixture_hostile_script_breakout() {
         &cfg,
         true,
         themes::list_themes_with_dir(path.parent().unwrap()),
+        Vec::new(),
         false,
         Some(&raw_val),
         &loc,
@@ -242,6 +243,7 @@ fn test_csp_nonce_generation_in_rendered_html() {
         &cfg,
         false,
         Vec::new(),
+        Vec::new(),
         false,
         None,
         &loc,
@@ -270,6 +272,7 @@ fn test_arabic_rtl_shell_script_order_and_ltr_technical_panes() {
     let boot = build_boot_payload(
         &cfg,
         false,
+        Vec::new(),
         Vec::new(),
         false,
         None,
@@ -372,6 +375,7 @@ fn test_hostile_dropin_escaped_in_boot_and_html() {
     let boot = build_boot_payload(
         &cfg,
         false,
+        Vec::new(),
         Vec::new(),
         false,
         None,

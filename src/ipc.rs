@@ -203,6 +203,9 @@ pub enum IpcRequest {
     SetColorTheme {
         id: String,
     },
+    OpenThemesFolder,
+    ReloadThemes,
+    ExportTheme,
     SetPref {
         key: String,
         value: serde_json::Value,
@@ -423,6 +426,18 @@ mod tests {
         assert!(matches!(
             parse_ipc_message(r#"{"action":"open_fonts_folder"}"#),
             Some(IpcRequest::OpenFontsFolder)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"open_themes_folder"}"#),
+            Some(IpcRequest::OpenThemesFolder)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"reload_themes"}"#),
+            Some(IpcRequest::ReloadThemes)
+        ));
+        assert!(matches!(
+            parse_ipc_message(r#"{"action":"export_theme"}"#),
+            Some(IpcRequest::ExportTheme)
         ));
     }
 }

@@ -131,7 +131,9 @@
     systemFonts: null,
     loadingSystemFonts: false,
     userFonts: boot.user_fonts || { generation: 0, families: [], faces: [], warnings: [] },
+    themeWarnings: Array.isArray(boot.theme_warnings) ? boot.theme_warnings : [],
     activeFontPrefsApi: null,
+    activeThemeActionsApi: null,
   };
 
   function isDocDirty() {
@@ -2848,6 +2850,15 @@
             ),
           );
 
+          state.activeThemeActionsApi = UI.buildThemeActionsSection({
+            deferReloadStatus: true,
+            warnings: state.themeWarnings,
+            onOpenFolder: () => postIpc("open_themes_folder", {}),
+            onExportCurrent: () => postIpc("export_theme", {}),
+            onReload: () => postIpc("reload_themes", {}),
+          });
+          panel.appendChild(state.activeThemeActionsApi.element);
+
           const checksRow = document.createElement("div");
           checksRow.className = "pop-row";
           checksRow.appendChild(
@@ -3125,6 +3136,7 @@
       preserveFocus: preserveFocus === true,
       onClose: () => {
         state.activeFontPrefsApi = null;
+        state.activeThemeActionsApi = null;
       },
     });
   }
@@ -3566,6 +3578,45 @@
       state.activeFontPrefsApi?.updateLists({
         userFonts: state.userFonts,
       });
+    },
+    onThemesReloaded: (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      if (Array.isArray(payload.themes)) state.boot.themes = payload.themes;
+      if (Array.isArray(payload.theme_warnings)) state.themeWarnings = payload.theme_warnings;
+      if (typeof payload.theme_css === "string") {
+        const themeStyle = document.getElementById("cael-theme-css");
+        if (themeStyle) themeStyle.textContent = payload.theme_css;
+      }
+      if (typeof payload.custom_css === "string") {
+        const customStyle = document.getElementById("cael-custom-css");
+        if (customStyle) customStyle.textContent = payload.custom_css;
+      }
+      const themeSel = document.getElementById("pref-color-theme");
+      if (themeSel) {
+        const current = state.boot.color_theme || "default";
+        themeSel.textContent = "";
+        const ordered =
+          typeof UI.orderThemes === "function"
+            ? UI.orderThemes(state.boot.themes || [])
+            : state.boot.themes || [];
+        ordered.forEach((t) => {
+          const opt = document.createElement("option");
+          opt.value = t.id;
+          const label =
+            typeof UI.themeDisplayName === "function"
+              ? UI.themeDisplayName(t)
+              : String(t.name || t.id || "");
+          opt.textContent = t.is_user
+            ? tStr("caeljson.prefs.user_theme_suffix", "{name} (User)", { name: label })
+            : label;
+          themeSel.appendChild(opt);
+        });
+        themeSel.value = ordered.some((t) => t.id === current) ? current : "default";
+      }
+      state.activeThemeActionsApi?.updateWarnings(
+        state.themeWarnings,
+        tStr("common.prefs.theme.reloaded", "Themes reloaded."),
+      );
     },
     onLoading: (fileName) => {
       setProgress(true, "indexing", fileName || "");

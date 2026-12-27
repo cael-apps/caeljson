@@ -1122,13 +1122,14 @@ fn handle_custom_protocol(
             let mut live_cfg = cfg_snapshot.clone();
             live_cfg.language = current_lang;
             let sys_dark = windows_assoc::is_system_dark_mode();
-            let themes_list = themes::list_themes(&APP_META);
+            let theme_catalog = themes::load_themes(&APP_META);
             let is_reg = windows_assoc::is_registered(&APP_META);
             let user_fonts_snap = user_fonts.snapshot();
             let boot = build_boot_payload(
                 &live_cfg,
                 sys_dark,
-                themes_list,
+                theme_catalog.themes,
+                theme_catalog.warnings,
                 is_reg,
                 initial_name,
                 &localizer,
@@ -1903,6 +1904,61 @@ fn handle_ipc(
             state.cfg.color_theme = themes::sanitize_theme_id(&id);
             save_cfg(state);
             push_theme_update(state, window, webview);
+        }
+        IpcRequest::OpenThemesFolder => {
+            let dir = APP_META.themes_dir();
+            let open_res = cael_core::util::ensure_safe_dir(&dir)
+                .and_then(|()| windows_assoc::open_folder(&dir));
+            if let Err(err) = open_res {
+                emit_toast(webview, &err);
+            }
+        }
+        IpcRequest::ReloadThemes => {
+            themes::invalidate_themes_cache();
+            let catalog = themes::load_themes(&APP_META);
+            let theme_css = themes::resolve_theme_css(&APP_META, &state.cfg.color_theme);
+            let custom_css = themes::load_custom_css(&APP_META);
+            push_theme_update(state, window, webview);
+            let payload = serde_json::json!({
+                "themes": catalog.themes,
+                "theme_warnings": catalog.warnings,
+                "theme_css": theme_css,
+                "custom_css": custom_css,
+            });
+            emit_json(webview, "onThemesReloaded", &payload);
+            emit_toast(webview, state.localizer.t("common.prefs.theme.reloaded"));
+        }
+        IpcRequest::ExportTheme => {
+            let (suggested, css) =
+                themes::build_export_theme_css(&APP_META, &state.cfg.color_theme);
+            let dir = APP_META.themes_dir();
+            let mut dialog = rfd::FileDialog::new()
+                .add_filter("CSS", &["css"])
+                .set_file_name(&suggested);
+            if cael_core::util::ensure_safe_dir(&dir).is_ok() {
+                dialog = dialog.set_directory(&dir);
+            }
+            if let Some(target) = dialog.save_file() {
+                match themes::write_exported_theme_atomic(&target, &css) {
+                    Ok(()) => {
+                        let fname = target
+                            .to_string_lossy()
+                            .rsplit(['/', '\\'])
+                            .next()
+                            .map(strip_bidi_controls)
+                            .unwrap_or_else(|| suggested.clone());
+                        emit_toast(
+                            webview,
+                            &state
+                                .localizer
+                                .t_fmt("common.prefs.theme.exported", &[("file", fname.as_str())]),
+                        );
+                    }
+                    Err(err) => {
+                        emit_toast(webview, &err);
+                    }
+                }
+            }
         }
         IpcRequest::SetPref { key, value } => {
             match key.as_str() {

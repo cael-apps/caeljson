@@ -2,7 +2,7 @@ use crate::config::{AppConfig, JsonFormatMode};
 use crate::{APP_META, APP_VERSION};
 use cael_core::fonts::UserFontsPayload;
 use cael_core::i18n::{strip_unsafe_bidi_controls, I18nBootPayload, Localizer};
-use cael_core::themes::{self, ThemeInfo};
+use cael_core::themes::{self, ThemeInfo, ThemeWarning};
 use cael_core::util::{escape_html_text, strip_bidi_controls};
 use cael_shell::appearance::{effective_theme_str, ThemeMode};
 use cael_shell::csp::{build_csp, generate_nonce, safe_json_for_script_tag, CspOptions};
@@ -39,6 +39,7 @@ pub struct BootPayload {
     pub open_format: JsonFormatMode,
     pub save_format: JsonFormatMode,
     pub themes: Vec<ThemeInfo>,
+    pub theme_warnings: Vec<ThemeWarning>,
     pub recent_files: Vec<String>,
     pub is_registered: bool,
     pub is_windows: bool,
@@ -56,6 +57,7 @@ pub fn build_boot_payload(
     cfg: &AppConfig,
     system_dark: bool,
     themes_list: Vec<ThemeInfo>,
+    theme_warnings: Vec<ThemeWarning>,
     is_registered: bool,
     initial_file_name: Option<&str>,
     localizer: &Localizer,
@@ -94,6 +96,7 @@ pub fn build_boot_payload(
         open_format: cfg.open_format,
         save_format: cfg.save_format,
         themes: themes_list,
+        theme_warnings,
         recent_files: safe_recent,
         is_registered,
         is_windows: cfg!(target_os = "windows"),
@@ -419,6 +422,7 @@ mod tests {
             &cfg,
             false,
             Vec::new(),
+            Vec::new(),
             false,
             None,
             &loc,
@@ -434,6 +438,7 @@ mod tests {
             &cfg,
             false,
             Vec::new(),
+            Vec::new(),
             false,
             Some("data.json"),
             &loc,
@@ -446,6 +451,7 @@ mod tests {
         let boot_hostile = build_boot_payload(
             &cfg,
             false,
+            Vec::new(),
             Vec::new(),
             false,
             Some("a\u{2028}b\u{2029}c\r\n</title>.json"),
