@@ -307,7 +307,9 @@
 
   function progressLabelForState(kind, arg) {
     if (kind === "indexing") {
-      return tStr("caeljson.progress.indexing", "Indexing {name}…", { name: arg || "" });
+      return arg
+        ? tStr("caeljson.progress.indexing", "Indexing {name}…", { name: arg })
+        : tStr("caeljson.progress.working", "Working…");
     }
     if (kind === "searching") {
       return tStr("caeljson.progress.searching", "Searching for “{query}”…", {
@@ -3515,6 +3517,12 @@
       state.rawIncomingChunks = null;
       state.rawLoadedEditGen = -1;
       state.rawFirstError = null;
+      state.rawLastDiagnostics = [];
+      state.rawDiagHasEditError = false;
+      state.rawEditErrorText = "";
+      if (state.rawMounted) {
+        updateRawDiagBar(payload.summary?.diagnostics || []);
+      }
       state.searchQueryId = 0;
       state.searchHits = [];
       state.searchHitIdx = -1;
