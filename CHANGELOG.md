@@ -10,8 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Localization support powered by `cael-kit` `v0.3.2` (`cael-core::i18n` and `cael-ui` `i18n.js`), embedding gzip-compressed catalogs at build time for 5 seed locales: `en-US` (English US), `en-GB` (English UK sparse regional delta), `ar` (Arabic RTL with 6-form CLDR plurals), `uk` (Ukrainian with 4-form CLDR plurals), and `ja` (Japanese).
 - **Preferences → Language** (`Ctrl+,`) with OS locale auto-detection (`language = "system"` in `config.toml`), live language switching and RTL chrome layout updates without restarting, **Reload Locales**, **Open Locales Folder**, and clean JSON template export (`caeljson-en-US.json` or the active locale).
-- Drop-in user locale catalog loading from `%APPDATA%\Cael\CaelJSON\locales\` / `~/.config/cael/caeljson/locales/` and the shared publisher folder `%APPDATA%\Cael\locales\` / `~/.config/cael/locales/`, with strict UTF-8, JSON, BiDi, HTML, and size/count sanitization.
-- Localized CLI `--help`, `--register`/`--unregister`, and unknown-option error output, plus in-app notice/confirmation dialogs.
+- Drop-in user locale catalog loading from `%APPDATA%\Cael\CaelJSON\locales\` / `~/.config/cael/caeljson/locales/` and the shared publisher folder `%APPDATA%\Cael\locales\` / `~/.config/cael/locales/`, enforcing strict UTF-8, JSON, BiDi, and size/count caps (while safe DOM `textContent`/`setAttribute` rendering and HTML/JSON escaping defend against hostile strings at runtime, and `check_locales.py` rejects HTML tags in CI/tests).
+- Localized CLI `--help` and `--register`/`--unregister` error output, plus in-app notice/confirmation dialogs.
 - `scripts/ci/check_locales.py` catalog validation (`--self-test` and `--strict locales`) wired into GitHub Actions and Forgejo CI.
 
 ### Changed

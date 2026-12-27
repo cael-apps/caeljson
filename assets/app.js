@@ -81,9 +81,6 @@
   if (I18n && typeof I18n.init === "function") {
     I18n.init(boot.i18n);
   }
-  if (I18n && typeof I18n.applyDom === "function") {
-    I18n.applyDom(document);
-  }
 
   const state = {
     boot,
@@ -3417,19 +3414,40 @@
     }
   }
 
+  function refreshInspectorLocale() {
+    const info = state.currentInspect;
+    if (!info || info.doc_version !== state.docVersion) return;
+    const typeEl = el("insp-type");
+    if (typeEl) {
+      const childCount = Number(info.child_count);
+      const children =
+        childCount > 0
+          ? ` (${tStr("caeljson.count.items", "{count} items", { count: childCount })})`
+          : "";
+      typeEl.textContent = `${info.kind_label || "value"}${children}`;
+    }
+    const sizeEl = el("insp-size");
+    if (sizeEl) sizeEl.replaceChildren(makeLtrBdi(formatBytes(info.byte_size)));
+    const previewEl = el("insp-preview");
+    if (previewEl && info.truncated) {
+      previewEl.textContent = `${info.preview}\n\n${tStr("caeljson.inspector.truncated", "… (truncated for display)")}`;
+    }
+    const isJsonl = state.summary?.mode === "jsonl";
+    const addLabel = el("insp-add-label");
+    if (addLabel && !isJsonl && info.can_add_child) {
+      addLabel.textContent =
+        info.kind === "object"
+          ? tStr("caeljson.inspector.add_object_property", "Add Object Property")
+          : tStr("caeljson.inspector.append_array_item", "Append Array Item");
+    }
+  }
+
   function handleI18nUpdated(payload) {
     if (!payload || typeof payload !== "object") return;
     state.boot.i18n = payload;
     if (I18n && typeof I18n.init === "function") {
       I18n.init(payload);
     }
-    if (I18n && typeof I18n.applyDom === "function") {
-      I18n.applyDom(document);
-    }
-    const nextLocale = I18n?.getLocale?.() || payload.active_locale || "en-US";
-    const nextDir = getActiveDir();
-    document.documentElement.lang = nextLocale;
-    document.documentElement.dir = nextDir;
 
     state.boot.description = tStr("caeljson.app.description", state.boot.description || "");
     syncDocumentTitle();
@@ -3459,7 +3477,7 @@
       renderViewport();
     }
     if (state.currentInspect) {
-      renderInspector(state.currentInspect);
+      refreshInspectorLocale();
     }
     if (state.boot.show_memory_metrics && state.lastMemoryMetrics) {
       const totalStr = formatBytes(state.lastMemoryMetrics.total_bytes);

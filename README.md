@@ -63,7 +63,7 @@ CaelJSON embeds 5 seed locales built on `cael-kit` `v0.3.2`:
 - `uk` — Ukrainian (4-form CLDR plurals)
 - `ja` — Japanese
 
-Open **Preferences → Language** (`Ctrl+,`) to switch languages live without restarting (or leave **System Default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caeljson-en-US.json` or the active locale) as a starting point for a custom translation.
+Open **Preferences → Language** (`Ctrl+,`) to switch languages live without restarting (or leave **System default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caeljson-en-US.json` or the active locale) as a starting point for a custom translation.
 
 Place custom `<tag>.json` catalogs (named by canonical BCP 47 tag, e.g. `fr.json`) in either drop-in folder:
 
