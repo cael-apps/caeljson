@@ -8,14 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Localization support powered by `cael-kit` `v0.3.2` (`cael-core::i18n` and `cael-ui` `i18n.js`), embedding gzip-compressed catalogs at build time for 5 seed locales: `en-US` (English US), `en-GB` (English UK sparse regional delta), `ar` (Arabic RTL with 6-form CLDR plurals), `uk` (Ukrainian with 4-form CLDR plurals), and `ja` (Japanese).
+- Localization support powered by `cael-kit` `v0.3.3` (`cael-core::i18n` and `cael-ui` `i18n.js`), embedding gzip-compressed catalogs at build time for 5 seed locales: `en-US` (English US), `en-GB` (English UK sparse regional delta), `ar` (Arabic RTL with 6-form CLDR plurals), `uk` (Ukrainian with 4-form CLDR plurals), and `ja` (Japanese).
 - **Preferences → Language** (`Ctrl+,`) with OS locale auto-detection (`language = "system"` in `config.toml`), live language switching and RTL chrome layout updates without restarting, **Reload Locales**, **Open Locales Folder**, and clean JSON template export (`caeljson-en-US.json` or the active locale).
 - Drop-in user locale catalog loading from `%APPDATA%\Cael\CaelJSON\locales\` / `~/.config/cael/caeljson/locales/` and the shared publisher folder `%APPDATA%\Cael\locales\` / `~/.config/cael/locales/`, enforcing strict UTF-8, JSON, BiDi, and size/count caps (while safe DOM `textContent`/`setAttribute` rendering and HTML/JSON escaping defend against hostile strings at runtime, and `check_locales.py` rejects HTML tags in CI/tests).
 - Localized CLI `--help` and `--register`/`--unregister` error output, plus in-app notice/confirmation dialogs.
 - `scripts/ci/check_locales.py` catalog validation (`--self-test` and `--strict locales`) wired into GitHub Actions and Forgejo CI.
 
 ### Changed
-- Upgraded `cael-core`, `cael-shell`, and `cael-ui` dependencies to `cael-kit` `v0.3.2`, adding logical CSS properties for RTL chrome while keeping technical JSON tree, raw editor, and inspector value panes isolated in LTR.
+- Upgraded `cael-core`, `cael-shell`, and `cael-ui` dependencies to `cael-kit` `v0.3.3` (including globe icon on **Preferences → Language**), adding logical CSS properties for RTL chrome while keeping technical JSON tree, raw editor, and inspector value panes isolated in LTR.
 - Localized `Default` and `High Contrast` theme names in Preferences and the Command Palette via `CaelUI.themeDisplayName` / `CaelUI.orderThemes` (keeping named palette themes and custom user `.css` themes verbatim), with `default` pinned first and remaining themes sorted via `Intl.Collator`.
 
 ## [0.1.0] - 2026-12-25
