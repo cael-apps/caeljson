@@ -17,7 +17,7 @@ Open `.json`, `.jsonl`, and `.ndjson` files directly from your file manager to i
 - **Iterative, Large-File Engine:** Zero-recursion flat-arena JSON indexer (`MAX_SAFE_DEPTH = 512`, `MAX_FILE_BYTES = 256 MiB`) handles multi-megabyte JSON documents and deep nesting safely, while random-access byte-offset indexing streams 100k+ line JSONL/NDJSON files smoothly.
 - **Inspector & Search:** Side inspector displays full untruncated keys, escaped JSONPaths, byte sizes, types, and iteratively pretty-printed values with **Copy Value**, **Copy JSONPath**, and **Copy Pretty JSON** actions, plus cancellable background search over keys, paths, and values.
 - **JSON & JSONL Editing (`Tree` / `Raw` / `Split`):** Create new files (`Ctrl+N`), switch between Tree, Raw, and Split views, edit/add/delete/rename nodes inline, format (**Pretty JSON** / **Minify JSON** / **Compact Lines**), bounded Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), live parse diagnostics, atomic saves preserving UTF-8 BOM & `CRLF`/`LF` line endings, and external-change conflict detection.
-- **Accessible & Theme-Aware Chrome:** Built on shared CaelApps WCAG 2.1 AA tokens, 12 built-in themes with hardened dual-directory drop-in `themes/*.css` support (**Open Themes Folder**, **Export Current Theme…**, **Reload Themes**), offline bundled **Atkinson Hyperlegible Next** & **Atkinson Hyperlegible Mono** variable fonts (SIL OFL 1.1) plus drop-in `fonts/`, 47 embedded locales with RTL chrome mirroring (`ar`, `fa`), locale-aware alphabetical **Preferences** categories & Language/Theme/Font pickers (`Intl.Collator`), keyboard-first Command Palette (`Ctrl+K`), forced-colors & reduced-motion support, opt-in RAM metrics, and screen-reader announcements.
+- **Accessible & Theme-Aware Chrome:** Built on shared CaelApps WCAG 2.1 AA tokens, 12 built-in themes with hardened dual-directory drop-in `themes/*.css` support (**Open Themes Folder**, **Export Current Theme…**, **Reload Themes**), offline bundled **Atkinson Hyperlegible Next** & **Atkinson Hyperlegible Mono** variable fonts (SIL OFL 1.1) plus drop-in `fonts/`, 66 embedded locales with RTL chrome mirroring (`ar`, `fa`, `ur`), locale-aware alphabetical **Preferences** categories & Language/Theme/Font pickers (`Intl.Collator`), keyboard-first Command Palette (`Ctrl+K`), forced-colors & reduced-motion support, opt-in RAM metrics, and screen-reader announcements.
 - **No-Admin Desktop Integration:** Per-user `HKCU\Software\Classes` registration on Windows and XDG `.desktop` + `xdg-mime` registration on Linux, plus `--register` / `--unregister` / `--new-window` CLI flags.
 
 ## Security Model
@@ -65,13 +65,13 @@ winget install Cael.CaelJSON
 
 ### Localization
 
-CaelJSON embeds **47 built-in locales** (**40 full base locales + 7 sparse regional deltas**, explicitly excluding `ru` and `he`), keeping the JSON tree, raw editor, and inspector value panes LTR even under RTL (`ar`, `fa`):
+CaelJSON embeds **66 built-in locales** (**59 full base locales + 7 sparse regional deltas**, explicitly excluding `ru` and `he`), keeping the JSON tree, raw editor, and inspector value panes LTR even under RTL (`ar`, `fa`, `ur`):
 
 - **Americas & English:** `en-US` (base), `en-GB` (delta → `en-US`), `en-CA` (delta → `en-US`), `en-AU` (delta → `en-GB`), `es-ES`, `es-419` (delta → `es-ES`), `fr-FR`, `fr-CA` (delta → `fr-FR`), `de-DE`, `de-CH` (delta → `de-DE`), `pt-BR`, `pt-PT` (delta → `pt-BR`), `ht`
-- **Europe:** `uk`, `pl`, `nl`, `it`, `fi`, `sv`, `nb`, `da`, `cs`, `tr`, `el`, `hu`, `ro`, `ca`, `sk`, `bg`, `hr`, `lt`, `et`
-- **Middle East (RTL):** `ar`, `fa`
+- **Europe:** `uk`, `pl`, `nl`, `it`, `fi`, `sv`, `nb`, `da`, `cs`, `tr`, `el`, `hu`, `ro`, `ca`, `sk`, `bg`, `hr`, `sr`, `sl`, `lt`, `lv`, `et`, `sq`, `is`, `eu`, `gl`
+- **Middle East & Caucasus (RTL noted):** `ar` (RTL), `fa` (RTL), `ka`, `az`
 - **Africa:** `sw`, `af`, `am`, `ha`, `yo`
-- **Asia:** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`
+- **Asia (RTL noted):** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `bn`, `ur` (RTL), `ta`, `te`, `mr`, `gu`, `pa`, `kk`, `id`, `ms`, `fil`, `vi`, `th`
 
 Open **Preferences → Language** (`Ctrl+,`; **Preferences** sidebar categories and Language/Color Theme/Font pickers are sorted alphabetically for the active locale via `Intl.Collator`) to switch languages live without restarting (or leave **System default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caeljson-en-US.json` or the active locale) as a starting point for a custom translation.
 
