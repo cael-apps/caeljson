@@ -1,8 +1,14 @@
 # CaelJSON
 
-**A fast, single-binary offline JSON, JSONL & NDJSON viewer, tree explorer, and JSONPath inspector for Windows and Linux written in Rust.**
+**A fast, single-binary offline JSON, JSONL & NDJSON viewer, tree explorer, JSONPath inspector, and editor for Windows and Linux written in Rust.**
 
-Open `.json`, `.jsonl`, and `.ndjson` files directly from your file manager to inspect deeply nested structures, stream large line-delimited logs, filter keys and paths, and copy formatted values—in a single portable Rust binary with zero Electron or Node.js runtime overhead.
+Open `.json`, `.jsonl`, and `.ndjson` files directly from your file manager to inspect deeply nested structures, edit in Tree/Raw/Split views, stream large line-delimited logs, filter keys and paths, and copy formatted values—in a single portable Rust binary with zero Electron or Node.js runtime overhead.
+
+## Screenshots
+
+| Light Mode | Dark Mode |
+| --- | --- |
+| ![CaelJSON Light](docs/screenshots/light.png) | ![CaelJSON Dark](docs/screenshots/dark.png) |
 
 ## Highlights
 
@@ -10,7 +16,8 @@ Open `.json`, `.jsonl`, and `.ndjson` files directly from your file manager to i
 - **100% Offline & Zero Telemetry:** Opens and inspects local files completely offline with no analytics, crash reporters, or background network calls.
 - **Iterative, Large-File Engine:** Zero-recursion flat-arena JSON indexer (`MAX_SAFE_DEPTH = 512`, `MAX_FILE_BYTES = 256 MiB`) handles multi-megabyte JSON documents and deep nesting safely, while random-access byte-offset indexing streams 100k+ line JSONL/NDJSON files smoothly.
 - **Inspector & Search:** Side inspector displays full untruncated keys, escaped JSONPaths, byte sizes, types, and iteratively pretty-printed values with **Copy Value**, **Copy JSONPath**, and **Copy Pretty JSON** actions, plus cancellable background search over keys, paths, and values.
-- **Accessible & Theme-Aware Chrome:** Built on shared CaelApps WCAG 2.1 AA tokens, 12 built-in themes + custom CSS overrides, keyboard-first Command Palette (`Ctrl+K`), forced-colors & reduced-motion support, opt-in RAM metrics, and screen-reader announcements.
+- **JSON & JSONL Editing (`Tree` / `Raw` / `Split`):** Create new files (`Ctrl+N`), switch between Tree, Raw, and Split views, edit/add/delete/rename nodes inline, format (**Pretty JSON** / **Minify JSON** / **Compact Lines**), bounded Undo/Redo (`Ctrl+Z`/`Ctrl+Y`), live parse diagnostics, atomic saves preserving UTF-8 BOM & `CRLF`/`LF` line endings, and external-change conflict detection.
+- **Accessible & Theme-Aware Chrome:** Built on shared CaelApps WCAG 2.1 AA tokens, 12 built-in themes with hardened dual-directory drop-in `themes/*.css` support (**Open Themes Folder**, **Export Current Theme…**, **Reload Themes**), offline bundled **Atkinson Hyperlegible Next** & **Atkinson Hyperlegible Mono** variable fonts (SIL OFL 1.1) plus drop-in `fonts/`, 47 embedded locales with RTL chrome mirroring (`ar`, `fa`), locale-aware alphabetical **Preferences** categories & Language/Theme/Font pickers (`Intl.Collator`), keyboard-first Command Palette (`Ctrl+K`), forced-colors & reduced-motion support, opt-in RAM metrics, and screen-reader announcements.
 - **No-Admin Desktop Integration:** Per-user `HKCU\Software\Classes` registration on Windows and XDG `.desktop` + `xdg-mime` registration on Linux, plus `--register` / `--unregister` / `--new-window` CLI flags.
 
 ## Security Model
@@ -28,7 +35,7 @@ CaelJSON treats every opened `.json`, `.jsonl`, and `.ndjson` file as untrusted 
 ### Portable Binary
 
 #### Windows
-1. Download the Windows release executable (`x64` or `arm64`) from [GitHub Releases](https://github.com/cael-apps/caeljson/releases) (once published) and rename to `caeljson.exe` if desired.
+1. Download `caeljson-windows-x64.exe` (or `caeljson-windows-arm64.exe`) from [GitHub Releases](https://github.com/cael-apps/caeljson/releases) and rename to `caeljson.exe` if desired.
 2. Launch directly or pass a file path from a terminal:
    ```powershell
    caeljson.exe path\to\data.json
@@ -41,7 +48,10 @@ CaelJSON treats every opened `.json`, `.jsonl`, and `.ndjson` file as untrusted 
    ```
 
 #### Linux
-1. Install the `.deb`, `.rpm`, or portable `.tar.gz` archive from [GitHub Releases](https://github.com/cael-apps/caeljson/releases) (once published).
+1. Download packages or portable archives for `x64` and `arm64` from [GitHub Releases](https://github.com/cael-apps/caeljson/releases):
+   - **Debian / Ubuntu (`.deb`):** `sudo apt install ./caeljson-linux-x64.deb` (or `arm64`)
+   - **Fedora / RHEL / openSUSE (`.rpm`):** `sudo dnf install ./caeljson-linux-x64.rpm` (or `arm64`)
+   - **Portable archive (`.tar.gz`):** Ensure GTK 3, WebKitGTK 4.1, and Fontconfig are installed (`sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0 fontconfig`), extract `caeljson-linux-x64.tar.gz` (or `caeljson-linux-arm64.tar.gz`), and place `caeljson` on your `PATH`.
 2. Register per-user MIME associations (`~/.local/share/applications/caeljson.desktop`):
    ```bash
    caeljson --register
@@ -63,7 +73,7 @@ CaelJSON embeds **47 built-in locales** (**40 full base locales + 7 sparse regio
 - **Africa:** `sw`, `af`, `am`, `ha`, `yo`
 - **Asia:** `ja`, `ko`, `zh-CN`, `zh-TW`, `hi`, `id`, `vi`, `th`
 
-Open **Preferences → Language** (`Ctrl+,`) to switch languages live without restarting (or leave **System default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caeljson-en-US.json` or the active locale) as a starting point for a custom translation.
+Open **Preferences → Language** (`Ctrl+,`; **Preferences** sidebar categories and Language/Color Theme/Font pickers are sorted alphabetically for the active locale via `Intl.Collator`) to switch languages live without restarting (or leave **System default** active to follow your OS locale), inspect any catalog load warnings, reload drop-in files, open your locales folder, or export a JSON template (`caeljson-en-US.json` or the active locale) as a starting point for a custom translation.
 
 Place custom `<tag>.json` catalogs (named by canonical BCP 47 tag, e.g. `fr.json`) in either drop-in folder:
 
@@ -83,14 +93,18 @@ All non-English built-in catalogs were initially AI-translated — native-speake
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+N` | New File |
 | `Ctrl+O` | Open JSON / JSONL file |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As… |
 | `Ctrl+R` / `F5` | Reload file from disk |
+| `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) | Undo / Redo |
 | `Ctrl+F` | Find keys, JSONPaths, or values |
 | `Ctrl+,` | Open Preferences |
 | `Ctrl+K` | Open Command Palette |
 | `Ctrl+Shift+T` | Cycle Theme Mode (`System` / `Light` / `Dark`) |
 | `Ctrl+Shift+P` | Toggle Always on Top |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Reset Zoom |
+| `Shift+F10` / `ContextMenu` | Open row context menu |
 | `Up` / `Down` / `PageUp` / `PageDown` / `Home` / `End` | Navigate tree or JSONL rows |
 | `Enter` / `Space` / `Left` / `Right` | Expand or collapse selected JSON node |
 | `Esc` | Close Command Palette, modal, or find bar |
@@ -133,6 +147,25 @@ This creates deterministic, zero-PII test files in `fixtures/generated/`:
 - `hostile/script-breakout.json` (`</script><script>alert(1)</script>`, `U+2028`/`U+2029`)
 - `hostile/crlf-bom.json` (UTF-8 BOM + CRLF line endings)
 - `hostile/malformed-and-invalid-utf8.json` (truncated JSON + `0xFF 0xFE` invalid UTF-8 bytes)
+
+### Build & Test
+
+#### Windows
+
+```powershell
+Set-Location C:\path\to\caeljson
+cargo test
+cargo build --release
+```
+
+#### Linux
+
+```bash
+cd /path/to/caeljson
+sudo apt update && sudo apt install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev pkg-config fontconfig
+cargo test
+cargo build --release
+```
 
 ### Keeping `target/` Tidy
 
