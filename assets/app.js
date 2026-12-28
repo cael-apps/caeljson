@@ -3145,7 +3145,7 @@
     if (!window.CaelUI) return;
     window.CaelUI.openAboutModal({
       name: state.boot.app_name || "CaelJSON",
-      version: state.boot.version || "0.3.0",
+      version: state.boot.version || "0.4.0",
       description: tStr("caeljson.app.description", state.boot.description || ""),
       repoUrl: state.boot.repo_url,
       licenseUrl: state.boot.license_url,
