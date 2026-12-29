@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-29
+
 ### Changed
 - **Structured Toolbar Slots (`cael-kit v0.10.0`):** Updated `cael-core`, `cael-shell`, and `cael-ui` to `cael-kit v0.10.0` and migrated `renderToolbar()` from `quickActions` to canonical `standardActions` (`reload`, `sidebar`, `find`) while keeping existing IDs, tooltips, and handlers. Bumped app version to `0.6.0`.
 - **Stable Theme Button:** Adopted the centered `84px` `#btn-theme` from `cael-kit v0.10.0` so cycling theme modes no longer shifts adjacent toolbar controls.
