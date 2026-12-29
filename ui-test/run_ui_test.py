@@ -66,6 +66,7 @@ def run_suite(shell_dir: Path) -> int:
             assert page.locator("#viewport-rows .cj-row").count() >= 5
             sess.wait_js(page, "() => !document.getElementById('inspector-content').classList.contains('hidden')")
             conf.assert_atkinson_fonts_loaded(page, ui_selector="#toolbar", mono_selector="#insp-preview", expect_mono=True)
+            conf.assert_standard_toolbar(page, expect_standard_actions=True, expect_zoom=True, expect_save_absent=True)
 
             sess.step("expand tree, switch to Split/Raw mode, stream raw text, diagnostics")
             page.click("#btn-expand-all")
@@ -164,10 +165,10 @@ def run_suite(shell_dir: Path) -> int:
             page.evaluate("() => window.CaelJsonApp.onConflictCleared({})")
             sess.wait_js(page, "() => document.getElementById('conflict-banner').classList.contains('hidden')")
 
-            sess.step("About modal (v0.5.0) and Command Palette focus trap")
+            sess.step("About modal (v0.6.0) and Command Palette focus trap")
             page.click("#btn-menu-about")
             sess.wait_js(page, "() => !document.getElementById('about-modal').classList.contains('hidden')")
-            assert "0.5.0" in page.locator("#about-modal").inner_text()
+            assert "0.6.0" in page.locator("#about-modal").inner_text()
             page.keyboard.press("Escape")
             sess.wait_js(page, "() => document.getElementById('about-modal').classList.contains('hidden')")
 

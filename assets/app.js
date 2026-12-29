@@ -1161,8 +1161,8 @@
       onOpenMenu: (kind, anchorId, focusFirst) => openToolbarMenu(kind, anchorId, focusFirst),
       onCommands: () => openPalette(),
       onAbout: () => openAbout(),
-      quickActions: [
-        {
+      standardActions: {
+        reload: {
           id: "btn-reload",
           icon: "reload",
           title: tStr("caeljson.toolbar.reload_title", "Reload File (Ctrl+R / F5)"),
@@ -1174,7 +1174,7 @@
             postIpc("reload", { doc_version: state.docVersion });
           },
         },
-        {
+        sidebar: {
           id: "btn-inspector",
           icon: "toc",
           title: tStr("caeljson.toolbar.inspector_title", "Toggle Inspector Panel"),
@@ -1183,7 +1183,7 @@
           active: isInspectorVisible(),
           onClick: () => toggleInspector(),
         },
-        {
+        find: {
           id: "btn-find",
           icon: "search",
           title: tStr("caeljson.toolbar.find_title", "Find keys, paths, or values (Ctrl+F)"),
@@ -1191,7 +1191,7 @@
           disabled: !hasDoc,
           onClick: () => openFindBar(),
         },
-      ],
+      },
       rightControls,
       zoom: {
         percent: getZoomPercent(),
@@ -3187,7 +3187,7 @@
     if (!window.CaelUI) return;
     window.CaelUI.openAboutModal({
       name: state.boot.app_name || "CaelJSON",
-      version: state.boot.version || "0.5.0",
+      version: state.boot.version || "0.6.0",
       description: tStr("caeljson.app.description", state.boot.description || ""),
       repoUrl: state.boot.repo_url,
       licenseUrl: state.boot.license_url,
