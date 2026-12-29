@@ -23,6 +23,8 @@ pub struct BootPayload {
     pub theme_mode: ThemeMode,
     pub effective_theme: &'static str,
     pub color_theme: String,
+    pub accent_light: String,
+    pub accent_dark: String,
     pub ui_font: String,
     pub mono_font: String,
     pub boost_contrast: bool,
@@ -80,6 +82,8 @@ pub fn build_boot_payload(
         theme_mode: cfg.theme_mode,
         effective_theme: effective_theme_str(cfg.theme_mode, system_dark),
         color_theme: cfg.color_theme.clone(),
+        accent_light: themes::sanitize_accent_pref(&cfg.accent_light),
+        accent_dark: themes::sanitize_accent_pref(&cfg.accent_dark),
         ui_font: cfg.ui_font.clone(),
         mono_font: cfg.mono_font.clone(),
         boost_contrast: cfg.boost_contrast,
@@ -137,7 +141,17 @@ pub fn render_shell_html(
         cfg.backdrop_blur,
     );
     let safe_theme_css = themes::neutralize_style_close(theme_css);
+    let accent_css = themes::render_accent_override_css(&cfg.accent_light, &cfg.accent_dark);
     let safe_custom_css = themes::neutralize_style_close(custom_css);
+    let mut theme_style_body = safe_theme_css;
+    if !accent_css.is_empty() {
+        theme_style_body.push_str("\n/* accent overrides */\n");
+        theme_style_body.push_str(&accent_css);
+    }
+    if !safe_custom_css.trim().is_empty() {
+        theme_style_body.push_str("\n/* custom.css */\n");
+        theme_style_body.push_str(&safe_custom_css);
+    }
     let boot_json = safe_json_for_script_tag(boot);
     let skip_label = strip_unsafe_bidi_controls(localizer.t("caeljson.a11y.skip_to_viewer"));
     let skip_link = render_skip_link_html("main-pane", &skip_label);
@@ -239,8 +253,7 @@ pub fn render_shell_html(
 <title>{title}</title>
 <link rel="stylesheet" href="/cael/base-tokens.css">
 <link rel="stylesheet" href="/cael/chrome.css">
-<style id="cael-theme-css">{safe_theme_css}</style>
-<style id="cael-custom-css">{safe_custom_css}</style>
+<style id="cael-theme-style">{theme_style_body}</style>
 <link rel="stylesheet" href="/app.css">
 <script nonce="{nonce}">window.__BOOT__={boot_json};</script>
 </head>
@@ -461,5 +474,108 @@ mod tests {
         );
         let html_hostile = render_shell_html(&cfg, &boot_hostile, "", "", &loc);
         assert!(html_hostile.contains("<title>CaelJSON - abc&lt;/title&gt;.json</title>"));
+    }
+
+    #[test]
+    fn test_shell_theme_style_accent_precedence_and_sanitization() {
+        let (loc, i18n) = load_runtime_i18n("en-US");
+        let empty_user_fonts = UserFontsPayload::default();
+        let theme_marker = "/* theme-base */ html { --accent: #111111; }";
+        let custom_marker = "/* user-custom */ html { --accent: #222222; }";
+
+        // Default accents omit the override block completely.
+        let cfg_default = AppConfig::default();
+        let boot_default = build_boot_payload(
+            &cfg_default,
+            false,
+            Vec::new(),
+            Vec::new(),
+            false,
+            None,
+            &loc,
+            i18n.clone(),
+            &empty_user_fonts,
+        );
+        let html_default = render_shell_html(
+            &cfg_default,
+            &boot_default,
+            theme_marker,
+            custom_marker,
+            &loc,
+        );
+        assert!(html_default.contains(r#"<style id="cael-theme-style">"#));
+        assert!(!html_default.contains("/* accent overrides */"));
+        assert!(html_default.contains(theme_marker));
+        assert!(html_default.contains(custom_marker));
+        assert!(html_default.contains(r#""accent_light":"default""#));
+        assert!(html_default.contains(r#""accent_dark":"default""#));
+
+        // Configured accents sit strictly between theme CSS and custom.css inside #cael-theme-style.
+        let cfg_accent = AppConfig {
+            accent_light: "emerald".to_string(),
+            accent_dark: "#F5B83D".to_string(),
+            ..Default::default()
+        };
+        let boot_accent = build_boot_payload(
+            &cfg_accent,
+            true,
+            Vec::new(),
+            Vec::new(),
+            false,
+            None,
+            &loc,
+            i18n.clone(),
+            &empty_user_fonts,
+        );
+        let html_accent =
+            render_shell_html(&cfg_accent, &boot_accent, theme_marker, custom_marker, &loc);
+        let start = html_accent
+            .find(r#"<style id="cael-theme-style">"#)
+            .expect("missing cael-theme-style");
+        let end = html_accent[start..]
+            .find("</style>")
+            .map(|o| start + o)
+            .expect("unclosed cael-theme-style");
+        let style_block = &html_accent[start..end];
+        let theme_pos = style_block.find(theme_marker).expect("theme marker");
+        let accent_pos = style_block
+            .find("/* accent overrides */")
+            .expect("accent marker");
+        let custom_pos = style_block.find(custom_marker).expect("custom marker");
+        assert!(theme_pos < accent_pos && accent_pos < custom_pos);
+        assert!(style_block.contains("html[data-theme=\"light\"]"));
+        assert!(style_block.contains("html[data-theme=\"dark\"]"));
+        assert!(style_block.contains("--accent: #f5b83d;"));
+        assert!(html_accent.contains(r#""accent_light":"emerald""#));
+        assert!(html_accent.contains(r##""accent_dark":"#f5b83d""##));
+
+        // Hostile accent payloads are neutralized in both <style> and boot JSON.
+        let cfg_hostile = AppConfig {
+            accent_light: "</style><script>alert(1)</script>".to_string(),
+            accent_dark: "rgb(0,0,0);}</style>".to_string(),
+            ..Default::default()
+        };
+        let boot_hostile = build_boot_payload(
+            &cfg_hostile,
+            false,
+            Vec::new(),
+            Vec::new(),
+            false,
+            None,
+            &loc,
+            i18n,
+            &empty_user_fonts,
+        );
+        let html_hostile = render_shell_html(
+            &cfg_hostile,
+            &boot_hostile,
+            theme_marker,
+            custom_marker,
+            &loc,
+        );
+        assert!(!html_hostile.contains("/* accent overrides */"));
+        assert!(!html_hostile.contains("<script>alert(1)</script>"));
+        assert!(html_hostile.contains(r#""accent_light":"default""#));
+        assert!(html_hostile.contains(r#""accent_dark":"default""#));
     }
 }

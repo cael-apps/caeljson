@@ -331,6 +331,8 @@ struct ThemeUpdatePayload {
     effective_theme: &'static str,
     theme_mode: ThemeMode,
     color_theme: String,
+    accent_light: String,
+    accent_dark: String,
     ui_font: String,
     mono_font: String,
     theme_css: String,
@@ -1221,11 +1223,18 @@ fn push_theme_update(state: &AppState, window: &Window, webview: &WebView) {
         state.cfg.match_titlebar_color,
         state.cfg.mica_backdrop,
     );
-    let theme_css = themes::resolve_theme_css(&APP_META, &state.cfg.color_theme);
+    let theme_css = themes::render_theme_style_payload(
+        &APP_META,
+        &state.cfg.color_theme,
+        &state.cfg.accent_light,
+        &state.cfg.accent_dark,
+    );
     let payload = ThemeUpdatePayload {
         effective_theme: effective_theme_str(state.cfg.theme_mode, sys_dark),
         theme_mode: state.cfg.theme_mode,
         color_theme: state.cfg.color_theme.clone(),
+        accent_light: state.cfg.accent_light.clone(),
+        accent_dark: state.cfg.accent_dark.clone(),
         ui_font: state.cfg.ui_font.clone(),
         mono_font: state.cfg.mono_font.clone(),
         theme_css,
@@ -1916,14 +1925,19 @@ fn handle_ipc(
         IpcRequest::ReloadThemes => {
             themes::invalidate_themes_cache();
             let catalog = themes::load_themes(&APP_META);
-            let theme_css = themes::resolve_theme_css(&APP_META, &state.cfg.color_theme);
-            let custom_css = themes::load_custom_css(&APP_META);
+            let theme_css = themes::render_theme_style_payload(
+                &APP_META,
+                &state.cfg.color_theme,
+                &state.cfg.accent_light,
+                &state.cfg.accent_dark,
+            );
             push_theme_update(state, window, webview);
             let payload = serde_json::json!({
                 "themes": catalog.themes,
                 "theme_warnings": catalog.warnings,
+                "accent_light": state.cfg.accent_light,
+                "accent_dark": state.cfg.accent_dark,
                 "theme_css": theme_css,
-                "custom_css": custom_css,
             });
             emit_json(webview, "onThemesReloaded", &payload);
             emit_toast(webview, state.localizer.t("common.prefs.theme.reloaded"));
@@ -2010,6 +2024,16 @@ fn handle_ipc(
                 "mono_font" => {
                     if let Some(s) = value.as_str() {
                         state.cfg.mono_font = sanitize_font_pref(s);
+                    }
+                }
+                "accent_light" => {
+                    if let Some(s) = value.as_str() {
+                        state.cfg.accent_light = themes::sanitize_accent_pref(s);
+                    }
+                }
+                "accent_dark" => {
+                    if let Some(s) = value.as_str() {
+                        state.cfg.accent_dark = themes::sanitize_accent_pref(s);
                     }
                 }
                 "zoom_percent" => {
@@ -2575,6 +2599,16 @@ fn main() {
                 } else {
                     capture_window_geometry(&window, &mut state);
                     *control_flow = ControlFlow::Exit;
+                }
+            }
+            Event::WindowEvent {
+                event: WindowEvent::ThemeChanged(_),
+                ..
+            } => {
+                if state.cfg.theme_mode == ThemeMode::System {
+                    if let Some(wv) = webview_opt.as_ref() {
+                        push_theme_update(&state, &window, wv);
+                    }
                 }
             }
             Event::UserEvent(user_event) => {

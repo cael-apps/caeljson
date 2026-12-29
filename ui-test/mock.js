@@ -12,6 +12,8 @@
     config: {
       theme_mode: "system",
       color_theme: "default",
+      accent_light: "default",
+      accent_dark: "default",
       ui_font: "default",
       mono_font: "default",
       boost_contrast: false,
@@ -39,7 +41,12 @@
 
   function themeCssFor(id) {
     const found = THEMES.find((t) => t.id === id) || THEMES[0];
-    return found && typeof found.css === "string" ? found.css : "";
+    const base = found && typeof found.css === "string" ? found.css : "";
+    const accent = window.CaelUI?.renderAccentOverrideCss?.(
+      M.config.accent_light,
+      M.config.accent_dark,
+    );
+    return accent ? `${base}\n/* accent overrides */\n${accent}` : base;
   }
 
   function effectiveTheme() {
@@ -146,7 +153,11 @@
               edit_gen: 1,
               total_bytes: text.length,
             });
-            window.CaelJsonApp?.onRawChunk?.({ doc_version: M.docVersion, edit_gen: 1, data: text });
+            window.CaelJsonApp?.onRawChunk?.({
+              doc_version: M.docVersion,
+              edit_gen: 1,
+              data: text,
+            });
             window.CaelJsonApp?.onRawEnd?.({ doc_version: M.docVersion, edit_gen: 1 });
           }, 0);
           break;
@@ -207,8 +218,9 @@
             window.CaelJsonApp?.onThemesReloaded?.({
               themes: M.themes.map((t) => ({ ...t })),
               theme_warnings: M.themeWarnings.map((w) => ({ ...w })),
+              accent_light: M.config.accent_light,
+              accent_dark: M.config.accent_dark,
               theme_css: themeCssFor(M.config.color_theme),
-              custom_css: "",
             });
           }, 0);
           break;
@@ -229,7 +241,7 @@
           setTimeout(() => {
             window.CaelJsonApp?.onUpdateResult?.({
               status: "up_to_date",
-              message: "You are up to date (v0.4.0).",
+              message: "You are up to date (v0.5.0).",
               retry_after_secs: 30,
             });
           }, 0);

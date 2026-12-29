@@ -14,7 +14,11 @@
   const ZOOM_STEP = 10;
   const textEncoder = typeof TextEncoder === "function" ? new TextEncoder() : null;
 
-  const boot = window.__BOOT__ || {};
+  const boot = {
+    accent_light: "default",
+    accent_dark: "default",
+    ...(window.__BOOT__ || {}),
+  };
   const I18n = window.CaelI18n;
 
   function formatNumber(n, opts) {
@@ -134,6 +138,7 @@
     themeWarnings: Array.isArray(boot.theme_warnings) ? boot.theme_warnings : [],
     activeFontPrefsApi: null,
     activeThemeActionsApi: null,
+    activeAccentPrefsApi: null,
   };
 
   function isDocDirty() {
@@ -1054,8 +1059,7 @@
           id: "split",
           label: tStr("caeljson.toolbar.mode_split", "Split"),
           title:
-            rawTitle ||
-            tStr("caeljson.toolbar.mode_split_title", "Side-by-side tree & raw editor"),
+            rawTitle || tStr("caeljson.toolbar.mode_split_title", "Side-by-side tree & raw editor"),
         },
         {
           id: "raw",
@@ -1565,7 +1569,8 @@
     state.inlineEdit = { itemId: row.id, mode, cleanup: null };
 
     const wrap = document.createElement("span");
-    wrap.className = mode === "key" ? "cj-inline-edit-wrap cj-inline-edit-key" : "cj-inline-edit-wrap";
+    wrap.className =
+      mode === "key" ? "cj-inline-edit-wrap cj-inline-edit-key" : "cj-inline-edit-wrap";
     wrap.addEventListener("click", (e) => e.stopPropagation());
     wrap.addEventListener("dblclick", (e) => e.stopPropagation());
     wrap.addEventListener("keydown", (e) => e.stopPropagation());
@@ -1596,7 +1601,9 @@
         closeInlineTreeEditor(true, restoreFocus);
       };
     } else if (isJsonl) {
-      const initialJsonl = String(info.edit_value ?? "").replace(/\s*\r?\n\s*/g, " ").trim();
+      const initialJsonl = String(info.edit_value ?? "")
+        .replace(/\s*\r?\n\s*/g, " ")
+        .trim();
       const input = document.createElement("input");
       input.type = "text";
       input.className = "cj-inline-input cj-mono";
@@ -1667,7 +1674,8 @@
       wrap.appendChild(typeSel);
       wrap.appendChild(valInput);
       wrap.appendChild(boolSel);
-      focusTarget = typeSel.value === "bool" ? boolSel : typeSel.value === "null" ? typeSel : valInput;
+      focusTarget =
+        typeSel.value === "bool" ? boolSel : typeSel.value === "null" ? typeSel : valInput;
       isChanged = () => {
         const k = typeSel.value;
         const v = k === "bool" ? boolSel.value : k === "null" ? "" : valInput.value;
@@ -2096,7 +2104,9 @@
 
     const isJsonl = state.summary.mode === "jsonl";
     const editable =
-      !state.summary.read_only && (isJsonl || !state.summary.has_syntax_errors) && !row.is_opaque_capped;
+      !state.summary.read_only &&
+      (isJsonl || !state.summary.has_syntax_errors) &&
+      !row.is_opaque_capped;
     const items = [];
 
     if (isJsonl) {
@@ -2462,8 +2472,7 @@
     if (!state.summary || state.rows.length === 0) return;
     const total = Number(state.summary.visible_count) || 0;
     if (total === 0) return;
-    const curGlobal =
-      state.selectedRowIdx >= 0 ? state.selectedRowIdx : state.sliceOffset;
+    const curGlobal = state.selectedRowIdx >= 0 ? state.selectedRowIdx : state.sliceOffset;
     const localIdx = curGlobal - state.sliceOffset;
     const curRow = localIdx >= 0 && localIdx < state.rows.length ? state.rows[localIdx] : null;
     const vp = el("viewport");
@@ -2608,7 +2617,7 @@
   function jumpToSearchHit(delta) {
     if (state.searchHits.length === 0 || !state.summary) return;
     const len = state.searchHits.length;
-    state.searchHitIdx = ((state.searchHitIdx + delta) % len + len) % len;
+    state.searchHitIdx = (((state.searchHitIdx + delta) % len) + len) % len;
     updateFindStatus();
     const hit = state.searchHits[state.searchHitIdx];
     postIpc("reveal_search_hit", {
@@ -2649,6 +2658,7 @@
     if (!payload) return;
     if (payload.effective_theme) {
       document.documentElement.setAttribute("data-theme", payload.effective_theme);
+      state.boot.effective_theme = payload.effective_theme;
     }
     if (payload.theme_mode) {
       document.documentElement.setAttribute("data-theme-mode", payload.theme_mode);
@@ -2657,10 +2667,25 @@
     if (typeof payload.color_theme === "string") {
       state.boot.color_theme = payload.color_theme;
     }
-    if (typeof payload.theme_css === "string") {
-      const styleEl = document.getElementById("cael-theme-css");
-      if (styleEl) styleEl.textContent = payload.theme_css;
+    if (typeof payload.accent_light === "string") {
+      state.boot.accent_light = payload.accent_light;
     }
+    if (typeof payload.accent_dark === "string") {
+      state.boot.accent_dark = payload.accent_dark;
+    }
+    if (typeof payload.theme_css === "string") {
+      const styleEl = document.getElementById("cael-theme-style");
+      if (styleEl) styleEl.textContent = payload.theme_css;
+      window.CaelUI?.clearAccentPreviewCss?.();
+    }
+    state.activeAccentPrefsApi?.sync({
+      accentLight: state.boot.accent_light || "default",
+      accentDark: state.boot.accent_dark || "default",
+      effectiveTheme:
+        document.documentElement.getAttribute("data-theme") ||
+        state.boot.effective_theme ||
+        "light",
+    });
     if (typeof payload.boost_contrast === "boolean") {
       state.boot.boost_contrast = payload.boost_contrast;
       document.documentElement.setAttribute(
@@ -2849,6 +2874,21 @@
               "pref-color-theme",
             ),
           );
+
+          state.activeAccentPrefsApi = UI.buildAccentPrefsSection({
+            accentLight: state.boot.accent_light || "default",
+            accentDark: state.boot.accent_dark || "default",
+            effectiveTheme:
+              document.documentElement.getAttribute("data-theme") ||
+              state.boot.effective_theme ||
+              "light",
+            onChange: (mode, value) => {
+              const key = mode === "dark" ? "accent_dark" : "accent_light";
+              state.boot[key] = value;
+              postIpc("set_pref", { key, value });
+            },
+          });
+          panel.appendChild(state.activeAccentPrefsApi.element);
 
           state.activeThemeActionsApi = UI.buildThemeActionsSection({
             deferReloadStatus: true,
@@ -3135,8 +3175,10 @@
       activeTab,
       preserveFocus: preserveFocus === true,
       onClose: () => {
+        window.CaelUI?.clearAccentPreviewCss?.();
         state.activeFontPrefsApi = null;
         state.activeThemeActionsApi = null;
+        state.activeAccentPrefsApi = null;
       },
     });
   }
@@ -3145,7 +3187,7 @@
     if (!window.CaelUI) return;
     window.CaelUI.openAboutModal({
       name: state.boot.app_name || "CaelJSON",
-      version: state.boot.version || "0.4.0",
+      version: state.boot.version || "0.5.0",
       description: tStr("caeljson.app.description", state.boot.description || ""),
       repoUrl: state.boot.repo_url,
       licenseUrl: state.boot.license_url,
@@ -3412,9 +3454,7 @@
     const value = String(text ?? "");
     const notify = () => {
       if (window.CaelUI) {
-        window.CaelUI.showToast(
-          tStr("caeljson.toast.copied", "{label} copied", { label }),
-        );
+        window.CaelUI.showToast(tStr("caeljson.toast.copied", "{label} copied", { label }));
       }
     };
     if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
@@ -3583,14 +3623,25 @@
       if (!payload || typeof payload !== "object") return;
       if (Array.isArray(payload.themes)) state.boot.themes = payload.themes;
       if (Array.isArray(payload.theme_warnings)) state.themeWarnings = payload.theme_warnings;
+      if (typeof payload.accent_light === "string") {
+        state.boot.accent_light = payload.accent_light;
+      }
+      if (typeof payload.accent_dark === "string") {
+        state.boot.accent_dark = payload.accent_dark;
+      }
       if (typeof payload.theme_css === "string") {
-        const themeStyle = document.getElementById("cael-theme-css");
+        const themeStyle = document.getElementById("cael-theme-style");
         if (themeStyle) themeStyle.textContent = payload.theme_css;
+        window.CaelUI?.clearAccentPreviewCss?.();
       }
-      if (typeof payload.custom_css === "string") {
-        const customStyle = document.getElementById("cael-custom-css");
-        if (customStyle) customStyle.textContent = payload.custom_css;
-      }
+      state.activeAccentPrefsApi?.sync({
+        accentLight: state.boot.accent_light || "default",
+        accentDark: state.boot.accent_dark || "default",
+        effectiveTheme:
+          document.documentElement.getAttribute("data-theme") ||
+          state.boot.effective_theme ||
+          "light",
+      });
       const themeSel = document.getElementById("pref-color-theme");
       if (themeSel) {
         const UI = window.CaelUI;
@@ -3992,11 +4043,7 @@
       const boolSel = el("insp-bool-select");
       const kind = typeSel ? typeSel.value : "string";
       const value =
-        kind === "bool"
-          ? boolSel?.value || "true"
-          : kind === "null"
-            ? ""
-            : valInput?.value || "";
+        kind === "bool" ? boolSel?.value || "true" : kind === "null" ? "" : valInput?.value || "";
       postIpc("edit_node_value", {
         doc_version: state.docVersion,
         node_id: state.selectedItemId,
